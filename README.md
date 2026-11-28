@@ -11,9 +11,10 @@ upstream change that affects your tickets.
    estimated annual revenue, technical feasibility, effort, risks and the assumptions that still need
    an owner. You decide: Go, Validate first, or Pass. Ideas below a $50k/year best case are
    recommended to pass.
-2. **Dependency radar.** The console sits in the center. Tickets sit on the inner ring, tables and
-   services on the outer ring. Lines show who depends on what; color shows priority
-   (major / medium / low). Drafts are dashed until you decide.
+2. **Dependency radar.** An Obsidian-style graph view. The console sits in the center, tickets on
+   the inner ring, tables and services on the outer ring. Lines show who depends on what; color
+   shows priority (major / medium / low); node size grows with connections. Drafts are dashed until
+   you decide. Hover a node to light up its neighbors, drag nodes, scroll to zoom, drag to pan.
 3. **Upstream change.** “Simulate: upstream migrates orders” moves a table to Databricks without
    notice. The radar flags every ticket that depends on it, marks their suggestions outdated and sends
    an approval request (Slack preview). Nothing is approved by default.
