@@ -1,0 +1,205 @@
+# Backend design
+
+Status: draft for review · Branch: `feature/backend` · Budget: **$5–10 a month at most**
+
+## Goal
+
+Move Ticket Radar from fictional in-browser data to a real backend that:
+
+1. Stores tickets, projects, revenue, tables, alerts and the activity log in a database.
+2. Learns from past tickets to estimate a new idea's feasibility, effort and revenue range.
+3. Drafts tickets for a new idea and generates a clickable pre-implementation preview.
+4. Runs the upstream watcher on a schedule and sends real Slack alerts with working buttons.
+
+…while costing about **$1 a month fixed**, plus pay-per-use Claude API calls under a hard monthly cap.
+
+## Principle: nothing runs when nobody is using it
+
+Servers that are always on (ECS, a load balancer, RDS) cost $15–20 a month each before any traffic. Every part below either scales to zero or sits inside a free tier.
+
+## Architecture
+
+```
+                         ┌──────────────── CloudFront (existing) ───────────────┐
+Browser ────────────────▶│  /            → S3: frontend (existing)               │
+                         │  /previews/*  → S3: generated pre-implementation demos │
+                         │  /api/*       → API Gateway (HTTP API)                 │
+                         └──────────────────────────────┬────────────────────────┘
+                                                        ▼
+                                         Lambda "api"  (Python 3.12, FastAPI + Mangum)
+                                           │        │          │            │
+                                           ▼        ▼          ▼            ▼
+                                   Neon Postgres   S3:      Claude API    SSM Parameter
+                                   (+ pgvector)    models   (drafting,    Store: secrets
+                                                   previews  previews)
+
+EventBridge Scheduler (every 15 min) ──▶ Lambda "watcher" ──▶ Postgres (snapshots, alerts)
+                                                          └──▶ Slack incoming webhook
+Slack button click ──▶ /api/slack/actions ──▶ Lambda "api" (approve / hold)
+
+GitHub Actions (manual or weekly) ──▶ train models ──▶ S3: models/<version>/
+```
+
+Serving `/api/*` through the same CloudFront domain means the browser never makes cross-origin calls: no CORS setup, one URL.
+
+## Components and cost
+
+| Part | Choice | Why | Monthly cost at demo traffic |
+| --- | --- | --- | --- |
+| Frontend | S3 + CloudFront (exists) | Already built | ~$1 |
+| API | Lambda + API Gateway HTTP API | Pay per request; free tier covers a demo | $0 |
+| Scheduled watcher | EventBridge Scheduler → Lambda | Free tier covers a run every 15 minutes | $0 |
+| Database | Neon Postgres, free plan | Real Postgres, pgvector, sleeps when idle, no VPC needed | $0 |
+| Files | S3 (models, previews) | Same bucket pattern as the frontend | cents |
+| Secrets | SSM Parameter Store (standard) | Free; no Secrets Manager fee | $0 |
+| Login | Cognito user pool | Free at this size | $0 |
+| Slack | Incoming webhook + Slack app for buttons | Free | $0 |
+| Model training | GitHub Actions or your laptop | No training servers | $0 |
+| LLM | Claude API | Pay per call, hard monthly cap | **the only variable cost** |
+
+**Rejected:** ECS Fargate + ALB (~$35–45 a month, always on); RDS (free for 12 months only, then ~$15); Aurora Serverless v2 (scales to zero, but Lambda would need a VPC, and calling the Claude API from inside a VPC needs a NAT gateway at ~$32 a month); MongoDB (the data is relational, see below); Databricks (a warehouse, far over budget for a demo).
+
+**Trade-offs we accept:** the first request after an idle period takes 1–3 seconds while Lambda and Neon wake up. Neon is outside AWS, which is fine for fictional data; real company data would move to a company-approved database. Free tiers have limits (check Neon's current plan page); thousands of tickets with embeddings fit easily.
+
+## Why Postgres, not MongoDB
+
+Almost every question this app asks is a join: tickets → their dependencies → the columns they read → the tables that changed → the alerts raised; projects → their tickets → their revenue. Postgres does joins and constraints natively; MongoDB would push them into application code. Jira's flexible custom fields fit in a `jsonb` column, and similarity search fits in the `pgvector` extension, so one database covers everything.
+
+## Data model
+
+Every table has `id`, `created_at`. Arrows are foreign keys.
+
+| Table | Key columns | Notes |
+| --- | --- | --- |
+| `projects` | name, status, idea_id → ideas, shipped_at, cancelled_at | One per idea that went ahead |
+| `project_revenue` | project_id → projects, period, amount_usd | Revenue attributed by finance, per quarter |
+| `tickets` | project_id, external_key (Jira key), area, title, priority, status, story_points, estimate_days, actual_days, assignee_team, fields jsonb | `area` ∈ Idea, Frontend, Backend, Database, Data platform, Data pipeline, STG, QA, Prod |
+| `ticket_dependencies` | ticket_id → tickets, depends_on_id → tickets | “After” edges; unique pair |
+| `sources` | name, system, owner_team, migrating_to | Tables and services other teams own |
+| `source_columns` | source_id → sources, name, data_type, position | Current schema |
+| `ticket_reads` | ticket_id → tickets, source_id → sources, column_name | Column-level reads the watcher traces |
+| `source_snapshots` | source_id, taken_at, schema jsonb, last_updated_at | What the watcher compares against |
+| `changes` | source_id, kind, column, new_column, summary, detected_at | Output of the snapshot diff |
+| `alerts` | change_id → changes, level, status, direct jsonb, downstream jsonb, fix, resolved_by, resolved_via | open / held / approved / logged |
+| `ideas` | title, pitch, tags text[], embedding vector(384), submitted_by | |
+| `assumptions` | idea_id, text, owner_role, confirmed_by, confirmed_at | |
+| `evaluations` | idea_id, model_version, revenue_low, revenue_high, effort_weeks_p50, effort_weeks_p90, feasibility, recommendation, similar jsonb | One row per run, so estimates are reproducible |
+| `decisions` | idea_id, decision, recommendation, decided_by, note | |
+| `previews` | idea_id, status, s3_prefix, url, model, tokens_in, tokens_out, cost_usd | Generated pre-implementation demos |
+| `model_versions` | name, version, s3_key, trained_at, metrics jsonb | Simple model registry |
+| `events` | at, actor, via, kind, subject_type, subject_id, payload jsonb | **Append-only** activity log; the app role has INSERT and SELECT only |
+
+Schema changes are versioned with Alembic migrations, run by the deploy workflow.
+
+## API
+
+All under `/api`. Reads are public in the demo; writes need a Cognito login.
+
+| Method | Path | Does |
+| --- | --- | --- |
+| GET | `/health` | Version, commit, database reachable |
+| GET | `/radar` | Everything the radar draws: tickets, dependencies, reads, sources, open alerts |
+| GET | `/tickets`, `/tickets/{id}` | Ticket table and details |
+| POST | `/ideas` | Submit an idea (title, pitch) |
+| POST | `/ideas/{id}/evaluate` | Run the estimate; returns the decision card data |
+| POST | `/ideas/{id}/draft-tickets` | Claude drafts the Idea → … → Prod tickets |
+| POST | `/ideas/{id}/decision` | Go / Validate first / Pass |
+| PATCH | `/assumptions/{id}` | Confirm or reopen |
+| POST | `/ideas/{id}/previews` | Start a pre-implementation preview (async; returns a preview id) |
+| GET | `/previews/{id}` | Status and URL |
+| GET | `/alerts` · POST `/alerts/{id}/approve` · `/alerts/{id}/hold` | Alert actions from the radar |
+| POST | `/slack/actions` | Slack button clicks; verifies Slack's request signature |
+| POST | `/sim/upstream/{action}` | Demo only: make an upstream change (as today) |
+| GET | `/events` | Activity log, newest first |
+
+## Learning from tickets
+
+Built in stages. Each stage is useful on its own and is checked against held-out past projects before it replaces the previous one.
+
+| Stage | What it learns | Method | Runs where |
+| --- | --- | --- | --- |
+| 1. Similar projects | Which past projects a new idea resembles | Text embeddings (fastembed `bge-small`, 384 dims, ONNX, no GPU) stored in pgvector; nearest neighbours | Embeddings computed in Lambda; search in Postgres |
+| 2. Effort | How long tickets take | Gradient-boosted quantile regression (LightGBM) on area, priority, team, dependency count, text features → P50 and P90 days | Trained in GitHub Actions; model file in S3; predicted in Lambda |
+| 3. Revenue range | What similar projects earned | Similarity-weighted range from stage 1's neighbours, widened when neighbours disagree or are few | Postgres + Lambda |
+| 4. Feasibility | How risky the plan is | Rules first (missing columns, migrations, cancelled look-alikes, as today), then a classifier once enough outcomes exist | Lambda |
+
+**Honest limits.** Effort can be learned well: there are thousands of tickets. Revenue cannot be learned with much confidence: there are usually only dozens to hundreds of projects with revenue attached. So revenue stays a range with the projects it came from, never a single number. Every evaluation stores its `model_version` so an estimate can be explained later.
+
+## Claude: drafting tickets and previews
+
+| Task | How | Notes |
+| --- | --- | --- |
+| Draft tickets from an idea | One Messages API call with structured outputs (`output_config.format`) returning the ticket list as JSON: area, title, reads, after, acceptance | Validated against the current `sources` before saving, so it can't invent tables or columns |
+| Pre-implementation preview | Streamed call that writes a single self-contained HTML page for the idea, using the drafted tickets as the spec | Saved to S3 under `/previews/<id>/`; served through CloudFront |
+
+- **Model:** `claude-opus-5-5` (the current default) with adaptive thinking; effort set per task (`low` for drafting, `high` for previews). Server-side refusal fallbacks (`fallbacks: "default"`) on by default.
+- **Rough cost at Opus 5.5 rates ($4 / $20 per million tokens in/out):** a ticket draft is about $0.07, a preview page about $0.30. **$5 a month buys roughly 12 previews and 15 drafts.**
+- **Cheaper option, your call:** Claude Haiku 5.5 (`claude-haiku-5-5`, $0.10 / $0.50) is about 40× cheaper and likely enough for drafting tickets. Not switched by default; see Open decisions.
+- **Anthropic doesn't provide an embeddings model**, which is why stage 1 uses the free local fastembed model.
+- **Hard cap:** set a monthly spend limit in the Claude Console. The API also refuses previews when `previews.cost_usd` for the month passes a configured limit, so a bug can't run up a bill.
+
+## The watcher, for real
+
+Today the watcher diffs an in-memory catalog every 3 seconds. In the backend:
+
+- EventBridge Scheduler runs the `watcher` Lambda every 15 minutes.
+- **Demo:** it diffs the `sources` tables, which `/sim/upstream/*` changes, the same way the Upstream tab does now.
+- **Later, real catalogs:** read `information_schema.columns` (Postgres, Redshift `svv_columns`) or Databricks Unity Catalog's `information_schema`, plus each table's last-modified time. The diff and impact logic (`src/watcher.ts` today) moves to Python unchanged in meaning, with the same tests.
+- Level 3 alerts post to Slack with **Approve** / **Hold** buttons that call `/api/slack/actions`; level 2 goes into a daily digest message.
+
+## Security
+
+- Secrets (Neon connection string, Claude API key, Slack signing secret and webhook) live in SSM Parameter Store as SecureString and are read once per Lambda cold start. None are in GitHub.
+- GitHub deploys with the existing OIDC role, extended to update the two Lambdas, never with stored AWS keys.
+- Writes need a Cognito login; Slack requests are verified by signature; `/sim/*` is disabled outside the demo.
+- The database role the app uses cannot UPDATE or DELETE `events`, so the activity log stays append-only.
+
+## Guardrails against surprise bills
+
+1. **AWS Budgets:** alert at $5, again at $10.
+2. **Lambda reserved concurrency:** 5 for `api`, 1 for `watcher`, so a traffic flood can't scale cost.
+3. **API Gateway throttling:** 10 requests per second, burst 20.
+4. **Claude spend limit** in the Console, plus the per-month preview cap above.
+5. **Neon free plan** only: no card on file means no overage.
+
+## CI/CD changes
+
+Builds on the pipeline in `feature/ci-cd` (`docs/DEPLOYMENT.md`).
+
+- **CI:** add a Python job: `ruff` (lint), `pytest` (watcher, impact, estimate, API with a test database), Alembic migration check against a throwaway Postgres service container.
+- **Deploy (release branches only):** after the frontend upload, package the Lambdas, run Alembic migrations against Neon, update both Lambda functions, then smoke-check `/api/health` reports the new version and a reachable database. Rollback redeploys the previous version's package.
+- **Infra:** a second CloudFormation stack (`ticket-radar-api`) for the Lambdas, HTTP API, scheduler, Cognito and the CloudFront `/api/*` route; the deploy role gets `lambda:UpdateFunctionCode` on those two functions only.
+- **Training:** a `train.yml` workflow (manual, or weekly) that trains stages 2–4, records metrics, and uploads to `models/<version>/` only if they beat the current model on held-out projects.
+
+## Repository layout
+
+```
+backend/
+  app/            FastAPI app: routes, db, estimate, watcher, claude, slack
+  migrations/     Alembic
+  training/       stage 2–4 training scripts
+  tests/
+  pyproject.toml
+src/              frontend (unchanged location)
+infra/            cloudformation.yml (hosting) + api.yml (backend)
+```
+
+## Milestones
+
+Each is its own `feature/*` branch and PR; releases ship when a milestone is done.
+
+1. **Data in Postgres.** Schema, migrations, seed with today's fictional data, `/radar` and `/tickets`; the frontend reads from the API instead of `data.ts`.
+2. **Watcher on a schedule.** `watcher` Lambda, alerts in the database, Slack webhook, then Slack buttons.
+3. **Ideas end to end.** Submit, evaluate (stage 1 + today's rules), decide, all stored, with the activity log in `events`.
+4. **Claude drafting.** Draft tickets with structured outputs, validated against `sources`.
+5. **Learning.** Effort model (stage 2) and the training workflow; revenue range from neighbours (stage 3).
+6. **Previews.** Generated pre-implementation pages under `/previews/`.
+
+## Open decisions
+
+| Decision | Options | Recommendation |
+| --- | --- | --- |
+| Claude model for drafting | `claude-opus-5-5` (default) · `claude-haiku-5-5` (~40× cheaper) | Yours to choose; Haiku stretches the budget furthest |
+| Database host | Neon free · Supabase free (pauses after a week idle) | Neon: wakes on demand instead of needing a manual restore |
+| Login | Cognito · a single shared demo passcode | Cognito: free and real, but more setup; passcode is fine for milestone 1 |
+| Real catalog source | Postgres/Redshift `information_schema` · Databricks Unity Catalog | Decide when connecting real data |

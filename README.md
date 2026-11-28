@@ -52,6 +52,11 @@ Work happens on `feature/<name>` or `fix/<name>` branches and reaches `main` by 
 every PR. Merging a `release/<x.y.z>` PR into `main` deploys to AWS S3 + CloudFront. See
 [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
 
+## Backend (planned)
+
+A low-cost backend design (Lambda + Neon Postgres + Claude, about $1 a month fixed) is in
+[docs/BACKEND.md](docs/BACKEND.md).
+
 ## How the estimate works
 
 `src/evaluate.ts` scores each past project by tag overlap (Jaccard) with the idea, keeps shipped
