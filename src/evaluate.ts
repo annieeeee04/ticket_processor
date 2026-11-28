@@ -46,16 +46,24 @@ export function evaluateIdea(
   const risks: string[] = [];
   let drop = 0;
 
-  const depIds = new Set(idea.tickets.flatMap((t) => t.dependsOn));
+  const uses = idea.tickets.flatMap((t) => t.uses);
   for (const src of sources) {
-    if (depIds.has(src.id) && src.migratingTo) {
+    const mine = uses.filter((u) => u.source === src.id);
+    if (mine.length === 0) continue;
+    if (src.migratingTo) {
       risks.push(`${src.name} is being migrated from ${src.system} to ${src.migratingTo}`);
-      drop = 1;
+      drop = Math.max(drop, 1);
+    }
+    // Columns the plan reads that no longer exist (an upstream team removed or renamed them).
+    const missing = [...new Set(mine.flatMap((u) => u.columns))].filter((c) => !src.columns.includes(c));
+    if (missing.length) {
+      risks.push(`${src.name} no longer has ${missing.join(', ')}; the plan reads ${missing.length > 1 ? 'them' : 'it'}`);
+      drop = 2;
     }
   }
   if (cancelled.length > 0) {
     risks.push(`Similar project cancelled before: ${cancelled.map((c) => c.project.name).join(', ')}`);
-    drop += 1;
+    drop = Math.min(drop + 1, 2);
   }
   const feasibility = LEVELS[Math.min(drop, 2)];
 

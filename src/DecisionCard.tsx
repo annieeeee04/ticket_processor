@@ -1,7 +1,5 @@
-import type { Idea } from './data';
+import { AREA_SHORT, HISTORY, type Idea, type Source } from './data';
 import { evaluateIdea, formatUsd, MIN_ANNUAL_REVENUE, type Recommendation } from './evaluate';
-import { HISTORY } from './data';
-import type { Source } from './data';
 
 export type Decision = 'go' | 'validate' | 'pass';
 
@@ -96,6 +94,32 @@ export function DecisionCard({ idea, sources, confirmed, decision, onToggleAssum
           </ul>
         </>
       )}
+
+      <details>
+        <summary>Planned tickets ({ticketCount})</summary>
+        <table className="evidence">
+          <thead>
+            <tr>
+              <th>Ticket</th>
+              <th>Area</th>
+              <th>What to do</th>
+              <th>After</th>
+            </tr>
+          </thead>
+          <tbody>
+            {idea.tickets.map((t) => (
+              <tr key={t.id}>
+                <td>{t.id}</td>
+                <td>
+                  <span className="area">{AREA_SHORT[t.area]}</span>
+                </td>
+                <td>{t.title}</td>
+                <td>{t.after?.join(', ') ?? '—'}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </details>
 
       <details>
         <summary>Evidence: similar past projects</summary>

@@ -11,14 +11,25 @@ upstream change that affects your tickets.
    estimated annual revenue, technical feasibility, effort, risks and the assumptions that still need
    an owner. You decide: Go, Validate first, or Pass. Ideas below a $50k/year best case are
    recommended to pass.
-2. **Dependency radar.** An Obsidian-style graph view. The console sits in the center, tickets on
-   the inner ring, tables and services on the outer ring. Lines show who depends on what; color
-   shows priority (major / medium / low); node size grows with connections. Drafts are dashed until
-   you decide. Hover a node to light up its neighbors, drag nodes, scroll to zoom, drag to pan.
-3. **Upstream change.** “Simulate: upstream migrates orders” moves a table to Databricks without
-   notice. The radar flags every ticket that depends on it, marks their suggestions outdated and sends
-   an approval request (Slack preview). Nothing is approved by default.
-4. **Activity log.** An append-only record of who did what, when, and from where (radar or Slack).
+2. **Concrete tickets.** Every project follows the same frame: an **Idea** ticket, the build work
+   (**DB**, **Data platform**, **Data pipeline**, **BE**, **FE**), then **STG → QA → Prod**. Each ticket
+   says exactly what to build, which table columns it reads and which tickets must finish first.
+   The Tickets tab lists them so the breakdown can be checked.
+3. **Dependency radar.** An Obsidian-style graph view. Each project gets a slice of the circle: the
+   Idea starts near the console, data work sits out near the tables it reads, Backend and Frontend
+   come back in, and STG → QA → Prod return to the console. Arrows mean “must finish first”; color
+   shows priority. Hover a node to light up its neighbors, drag nodes, scroll to zoom, drag to pan.
+4. **Automated upstream alerts.** In the Upstream tab you play the upstream teams: move a table,
+   rename or drop a column, add a column, or let a table go stale. Nobody tells the downstream teams.
+   A watcher compares every table with its last snapshot every 3 seconds (`src/watcher.ts`), finds
+   the change, traces which tickets read that exact column and which tickets come after them, and
+   raises an alert:
+   - Level 1: logged only (nothing reads it)
+   - Level 2: heads-up in the Slack digest (stale data)
+   - Level 3: Slack approval request (a read table or column moved, renamed or dropped)
+
+   Nothing is approved by default.
+5. **Activity log.** An append-only record of who did what, when, and from where (radar or Slack).
 
 Agents only give suggestions in v1. They do not change code.
 
@@ -47,15 +58,16 @@ projects above 25% similarity, and uses the top three:
 
 | File | Purpose |
 | --- | --- |
-| `src/data.ts` | Fictional tickets, data sources, past projects and ideas |
+| `src/data.ts` | Fictional tickets, tables, past projects, ideas and upstream changes |
 | `src/evaluate.ts` | Revenue, feasibility and recommendation logic |
-| `src/Radar.tsx` | The radar / dependency graph (SVG) |
+| `src/watcher.ts` | Snapshot diff, impact tracing and alert levels |
+| `src/Radar.tsx` | The radar / dependency graph (SVG + d3-force) |
 | `src/DecisionCard.tsx` | The decision card |
-| `src/App.tsx` | State, alerts, Slack preview, details and activity log |
+| `src/App.tsx` | State, watcher loop, tabs, alerts, Slack preview and activity log |
 
 ## Not built yet
 
 - Free-text ideas and ticket drafting with an LLM
-- Real change detection (schema and freshness checks, repo and Jira watchers)
+- Real change detection against live catalogs (today the watcher diffs an in-memory catalog)
 - Real Slack buttons (needs a backend for Slack callbacks)
 - Replaying the log on the radar

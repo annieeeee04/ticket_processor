@@ -1,25 +1,43 @@
-import { useMemo, useState } from 'react';
-import { EXISTING_TICKETS, HISTORY, IDEAS, ORDERS_MIGRATION, SOURCES, type Source, type Ticket } from './data';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AREA_ORDER,
+  AREA_SHORT,
+  EXISTING_TICKETS,
+  HISTORY,
+  IDEAS,
+  SOURCES,
+  UPSTREAM_ACTIONS,
+  type Source,
+  type Ticket,
+} from './data';
 import { DecisionCard, type Decision } from './DecisionCard';
 import { evaluateIdea, type Recommendation } from './evaluate';
-import { PRIORITY_COLOR, Radar } from './Radar';
+import { PRIORITY_COLOR, Radar, type Hit } from './Radar';
+import { analyzeImpact, diffSources, type Change, type Level } from './watcher';
 
-type Tab = 'console' | 'alerts' | 'details' | 'log';
+type Tab = 'console' | 'tickets' | 'upstream' | 'alerts' | 'details' | 'log';
 
 interface LogEntry {
   id: number;
   time: string;
-  actor: 'system' | 'agent' | 'you';
+  actor: 'system' | 'agent' | 'you' | 'upstream';
   via?: 'radar' | 'slack';
   text: string;
 }
 
 interface Alert {
-  sourceId: string;
-  affected: string[];
-  status: 'open' | 'held' | 'approved';
-  time: string;
+  id: number;
+  change: Change;
+  level: Level;
+  direct: string[];
+  downstream: string[];
+  fix: string;
+  status: 'open' | 'held' | 'approved' | 'logged';
+  detectedAt: string;
+  latencySec: number | null;
 }
+
+const SCAN_SECONDS = 3;
 
 const REC_WORD: Record<Recommendation, string> = {
   go: 'Go',
@@ -29,22 +47,27 @@ const REC_WORD: Record<Recommendation, string> = {
 };
 const DECISION_WORD: Record<Decision, string> = { go: 'Go', validate: 'Validate first', pass: 'Pass' };
 const STATUS_WORD: Record<Ticket['status'], string> = {
-  draft: 'Draft — waiting for a decision',
+  draft: 'Draft',
   todo: 'To do',
   in_progress: 'In progress',
-  needs_review: 'Needs review — upstream changed',
+  done: 'Done',
+};
+const LEVEL_WORD: Record<Level, string> = {
+  1: 'Level 1 · logged only',
+  2: 'Level 2 · heads-up',
+  3: 'Level 3 · needs approval',
 };
 
 const now = () => new Date().toLocaleTimeString('en-US', { hour12: false });
-let logSeq = 0;
+let seq = 0;
 
 function initialLog(): LogEntry[] {
   return [
     {
-      id: ++logSeq,
+      id: ++seq,
       time: now(),
       actor: 'system',
-      text: `Radar started. Watching ${SOURCES.length} sources and ${EXISTING_TICKETS.length} tickets.`,
+      text: `Watcher started. Scanning ${SOURCES.length} tables and services every ${SCAN_SECONDS} seconds.`,
     },
   ];
 }
@@ -56,9 +79,22 @@ export default function App() {
   const [decisions, setDecisions] = useState<Record<string, Decision>>({});
   const [tickets, setTickets] = useState<Ticket[]>(EXISTING_TICKETS);
   const [sources, setSources] = useState<Source[]>(SOURCES);
-  const [alert, setAlert] = useState<Alert | null>(null);
+  const [alerts, setAlerts] = useState<Alert[]>([]);
+  const [fixNotes, setFixNotes] = useState<Record<string, string>>({});
+  const [applied, setApplied] = useState<Record<string, { at: string; alertId?: number }>>({});
   const [log, setLog] = useState<LogEntry[]>(initialLog);
   const [selected, setSelected] = useState<string | null>(null);
+  const [lastScan, setLastScan] = useState(now());
+  const [countdown, setCountdown] = useState(SCAN_SECONDS);
+
+  // The watcher runs on a timer and reads the latest state through refs.
+  const sourcesRef = useRef(sources);
+  const ticketsRef = useRef(tickets);
+  const snapshotRef = useRef<Source[]>(SOURCES);
+  const pendingRef = useRef<{ actionId: string; sourceId: string; at: number }[]>([]);
+  const countdownRef = useRef(SCAN_SECONDS);
+  sourcesRef.current = sources;
+  ticketsRef.current = tickets;
 
   const idea = IDEAS.find((i) => i.id === ideaId) ?? null;
   const decision = ideaId ? decisions[ideaId] : undefined;
@@ -68,14 +104,101 @@ export default function App() {
     return [...tickets, ...idea.tickets.map((t) => ({ ...t, status: 'draft' as const }))];
   }, [tickets, idea, decision]);
 
-  const openAlert = alert && alert.status !== 'approved' ? alert : null;
-  const affectedIds = useMemo(() => new Set(openAlert?.affected ?? []), [openAlert]);
+  const activeAlerts = alerts.filter((a) => a.status === 'open' || a.status === 'held');
+  const hits = useMemo(() => {
+    const m = new Map<string, Hit>();
+    for (const a of activeAlerts) for (const id of a.downstream) if (!m.has(id)) m.set(id, 'downstream');
+    for (const a of activeAlerts) for (const id of a.direct) m.set(id, 'direct');
+    return m;
+  }, [activeAlerts]);
+  const changedSources = useMemo(() => new Set(activeAlerts.map((a) => a.change.sourceId)), [activeAlerts]);
 
   function addLog(...entries: Omit<LogEntry, 'id' | 'time'>[]) {
     const time = now();
-    setLog((prev) => [...entries.map((e) => ({ ...e, id: ++logSeq, time })).reverse(), ...prev]);
+    const stamped = entries.map((e) => ({ ...e, id: ++seq, time })).reverse();
+    setLog((prev) => [...stamped, ...prev]);
   }
 
+  // ---- The watcher -------------------------------------------------------
+  function scan() {
+    setLastScan(now());
+    const prev = snapshotRef.current;
+    const next = sourcesRef.current;
+    if (prev === next) return;
+    snapshotRef.current = next;
+    const changes = diffSources(prev, next);
+    if (changes.length === 0) return;
+
+    const created: Alert[] = [];
+    const appliedUpdates: Record<string, number> = {};
+    for (const change of changes) {
+      const source = next.find((s) => s.id === change.sourceId)!;
+      const impact = analyzeImpact(change, ticketsRef.current, source);
+      const pending = pendingRef.current.filter((p) => p.sourceId === change.sourceId);
+      const latency = pending.length ? Math.round((Date.now() - Math.min(...pending.map((p) => p.at))) / 1000) : null;
+      const alert: Alert = {
+        id: ++seq,
+        change,
+        ...impact,
+        status: impact.level === 1 ? 'logged' : 'open',
+        detectedAt: now(),
+        latencySec: latency,
+      };
+      created.push(alert);
+      for (const p of pending) appliedUpdates[p.actionId] = alert.id;
+
+      addLog({ actor: 'system', text: `Scan found a change nobody announced: ${change.summary}.` });
+      if (impact.level === 1) {
+        addLog({ actor: 'agent', text: impact.direct.length ? 'Level 1: logged only.' : 'Level 1: no ticket reads it. Logged only.' });
+      } else {
+        addLog(
+          {
+            actor: 'agent',
+            text: `Level ${impact.level}: ${impact.direct.join(', ')} read it directly${impact.downstream.length ? `; ${impact.downstream.join(', ')} come after them` : ''}.`,
+          },
+          impact.level === 3
+            ? { actor: 'system', via: 'slack', text: 'Sent an approval request to the ticket owners (test workspace).' }
+            : { actor: 'system', via: 'slack', text: 'Added to the Slack daily digest (test workspace).' },
+        );
+      }
+    }
+    pendingRef.current = pendingRef.current.filter((p) => !changes.some((c) => c.sourceId === p.sourceId));
+    setAlerts((a) => [...created.reverse(), ...a]);
+    setApplied((prevApplied) => {
+      const copy = { ...prevApplied };
+      for (const [actionId, alertId] of Object.entries(appliedUpdates)) copy[actionId] = { ...copy[actionId], alertId };
+      return copy;
+    });
+    if (created.some((a) => a.level > 1)) setTab('alerts');
+  }
+
+  const scanRef = useRef(scan);
+  scanRef.current = scan;
+  useEffect(() => {
+    const timer = setInterval(() => {
+      countdownRef.current -= 1;
+      if (countdownRef.current <= 0) {
+        countdownRef.current = SCAN_SECONDS;
+        scanRef.current();
+      }
+      setCountdown(countdownRef.current);
+    }, 1000);
+    return () => clearInterval(timer);
+  }, []);
+
+  // ---- Upstream teams (simulated) ---------------------------------------
+  function makeUpstreamChange(actionId: string) {
+    const action = UPSTREAM_ACTIONS.find((a) => a.id === actionId)!;
+    const next = action.apply(sourcesRef.current);
+    const changedId = next.find((s, i) => s !== sourcesRef.current[i])?.id;
+    sourcesRef.current = next;
+    setSources(next);
+    if (changedId) pendingRef.current.push({ actionId, sourceId: changedId, at: Date.now() });
+    setApplied((a) => ({ ...a, [actionId]: { at: now() } }));
+    addLog({ actor: 'upstream', text: `${action.team}: ${action.label}. (Simulation: downstream teams are not told.)` });
+  }
+
+  // ---- Ideas and decisions ----------------------------------------------
   function chooseIdea(id: string) {
     const next = IDEAS.find((i) => i.id === id)!;
     setIdeaId(id);
@@ -87,15 +210,14 @@ export default function App() {
       { actor: 'you', via: 'radar', text: `Submitted idea: ${next.title}` },
       {
         actor: 'agent',
-        text: `Compared with ${HISTORY.length} past projects (${ev.similar.length} similar). Drafted ${next.tickets.length} tickets. Recommendation: ${REC_WORD[ev.recommendation]}.`,
+        text: `Compared with ${HISTORY.length} past projects (${ev.similar.length} similar). Drafted ${next.tickets.length} tickets from Idea to Prod. Recommendation: ${REC_WORD[ev.recommendation]}.`,
       },
     );
   }
 
   function toggleAssumption(index: number) {
     if (!idea) return;
-    const current = confirmed[idea.id] ?? [];
-    const next = [...current];
+    const next = [...(confirmed[idea.id] ?? [])];
     next[index] = !next[index];
     setConfirmed({ ...confirmed, [idea.id]: next });
     const a = idea.assumptions[index];
@@ -108,11 +230,8 @@ export default function App() {
     const against = rec !== d && rec !== 'insufficient' ? ` (recommendation was ${REC_WORD[rec]})` : '';
     addLog({ actor: 'you', via: 'radar', text: `Decision on "${idea.title}": ${DECISION_WORD[d]}${against}` });
     if (d === 'go') {
-      setTickets((prev) => [...prev, ...idea.tickets.map((t) => ({ ...t, status: 'todo' as const }))]);
-      addLog({
-        actor: 'agent',
-        text: `Published ${idea.tickets.length} tickets with implementation suggestions. No code was changed.`,
-      });
+      setTickets((prev) => [...prev, ...idea.tickets.map((t) => ({ ...t, status: t.area === 'Idea' ? ('done' as const) : ('todo' as const) }))]);
+      addLog({ actor: 'agent', text: `Published ${idea.tickets.length} tickets with implementation suggestions. No code was changed.` });
     } else if (d === 'validate') {
       const owners = [...new Set(idea.assumptions.map((a) => a.owner))].join(' and ');
       addLog({ actor: 'agent', text: `Asked ${owners} to confirm ${idea.assumptions.length} assumption(s). Tickets stay as drafts.` });
@@ -121,47 +240,23 @@ export default function App() {
     }
   }
 
-  function simulateUpstreamChange() {
-    if (alert) return;
-    const m = ORDERS_MIGRATION;
-    const old = sources.find((s) => s.id === m.sourceId)!;
-    const affected = tickets.filter((t) => t.dependsOn.includes(m.sourceId)).map((t) => t.id);
-    setSources((prev) => prev.map((s) => (s.id === m.sourceId ? { ...s, name: m.newName, system: m.newSystem } : s)));
-    setTickets((prev) =>
-      prev.map((t) =>
-        affected.includes(t.id) ? { ...t, prevStatus: t.status, status: 'needs_review', outdated: true } : t,
-      ),
-    );
-    setAlert({ sourceId: m.sourceId, affected, status: 'open', time: now() });
-    setTab('alerts');
-    addLog(
-      {
-        actor: 'system',
-        text: `Detected: ${old.name} now lives in ${m.newSystem} as ${m.newName}. The ${old.system} table has not updated in ${m.staleDays} days. No one announced this.`,
-      },
-      { actor: 'agent', text: `Level 3: ${affected.join(', ')} depend on it. Their suggestions are marked outdated.` },
-      { actor: 'system', via: 'slack', text: 'Sent an approval request to the ticket owner (test workspace).' },
-    );
-  }
-
-  function resolveAlert(action: 'approve' | 'hold', via: 'radar' | 'slack') {
+  // ---- Alerts -------------------------------------------------------------
+  function resolveAlert(alertId: number, action: 'approve' | 'hold', via: 'radar' | 'slack') {
+    const alert = alerts.find((a) => a.id === alertId);
     if (!alert) return;
+    setAlerts((all) => all.map((a) => (a.id === alertId ? { ...a, status: action === 'approve' ? 'approved' : 'held' } : a)));
     if (action === 'hold') {
-      setAlert({ ...alert, status: 'held' });
-      addLog({ actor: 'you', via, text: 'Held the fix. Alert stays open; reminder in 24 hours. Nothing is approved by default.' });
+      addLog({ actor: 'you', via, text: `Held: ${alert.change.summary}. Stays open; reminder in 24 hours. Nothing is approved by default.` });
       return;
     }
-    setAlert({ ...alert, status: 'approved' });
-    setTickets((prev) =>
-      prev.map((t) =>
-        alert.affected.includes(t.id)
-          ? { ...t, status: t.prevStatus ?? 'todo', prevStatus: undefined, outdated: false, suggestion: ORDERS_MIGRATION.fixSuggestion }
-          : t,
-      ),
-    );
+    setFixNotes((notes) => {
+      const copy = { ...notes };
+      for (const id of alert.direct) copy[id] = alert.fix;
+      return copy;
+    });
     addLog(
-      { actor: 'you', via, text: `Approved the suggested fix for ${alert.affected.join(', ')}.` },
-      { actor: 'agent', text: 'Updated suggestions to read from sales.orders, with a 30-day comparison first.' },
+      { actor: 'you', via, text: `Approved the fix for ${alert.direct.join(', ')}.` },
+      { actor: 'agent', text: `Updated the suggestions on ${alert.direct.join(', ')}. No code was changed.` },
     );
   }
 
@@ -172,7 +267,12 @@ export default function App() {
     setDecisions({});
     setTickets(EXISTING_TICKETS);
     setSources(SOURCES);
-    setAlert(null);
+    sourcesRef.current = SOURCES;
+    snapshotRef.current = SOURCES;
+    pendingRef.current = [];
+    setAlerts([]);
+    setFixNotes({});
+    setApplied({});
     setSelected(null);
     setLog(initialLog());
   }
@@ -182,6 +282,8 @@ export default function App() {
     setTab(id === 'console' ? 'console' : 'details');
   }
 
+  const openCount = alerts.filter((a) => a.status === 'open').length;
+
   return (
     <div className="app">
       <header>
@@ -190,9 +292,11 @@ export default function App() {
           <span className="badge">Sample data — all fictional</span>
         </div>
         <div className="header-actions">
-          <button onClick={simulateUpstreamChange} disabled={!!alert}>
-            Simulate: upstream migrates orders
-          </button>
+          <span className="watcher" title="The watcher compares every table with its last snapshot">
+            <i className={countdown === SCAN_SECONDS ? 'blink' : ''} />
+            Watcher · last scan {lastScan} · next in {countdown}s
+          </span>
+          <button onClick={() => setTab('upstream')}>Make an upstream change</button>
           <button className="ghost" onClick={reset}>
             Reset demo
           </button>
@@ -204,8 +308,8 @@ export default function App() {
           <Radar
             tickets={shownTickets}
             sources={sources}
-            alertSourceId={openAlert?.sourceId ?? null}
-            affectedIds={affectedIds}
+            changedSources={changedSources}
+            hits={hits}
             selectedId={selected}
             onSelect={select}
           />
@@ -222,8 +326,12 @@ export default function App() {
               <i className="legend-source" /> table / service
             </span>
             <span>
-              <i className="legend-alert" /> changed upstream
+              <i className="legend-alert" /> changed / reads it
             </span>
+            <span>
+              <i className="legend-warn" /> comes after it
+            </span>
+            <span>→ must finish first</span>
           </div>
         </section>
 
@@ -232,7 +340,9 @@ export default function App() {
             {(
               [
                 ['console', 'Console'],
-                ['alerts', `Alerts${openAlert ? ' (1)' : ''}`],
+                ['tickets', 'Tickets'],
+                ['upstream', 'Upstream'],
+                ['alerts', `Alerts${openCount ? ` (${openCount})` : ''}`],
                 ['details', 'Details'],
                 ['log', 'Activity log'],
               ] as [Tab, string][]
@@ -245,7 +355,7 @@ export default function App() {
 
           {tab === 'console' && (
             <div>
-              <p className="muted">Pick an idea to send to the console. It is scored against past projects and drafted into tickets.</p>
+              <p className="muted">Pick an idea to send to the console. It is scored against past projects and drafted into tickets from Idea to Prod.</p>
               <div className="ideas">
                 {IDEAS.map((i) => (
                   <button key={i.id} className={`idea ${ideaId === i.id ? 'active' : ''}`} onClick={() => chooseIdea(i.id)}>
@@ -267,9 +377,15 @@ export default function App() {
             </div>
           )}
 
-          {tab === 'alerts' && <AlertsView alert={alert} tickets={tickets} onResolve={resolveAlert} />}
+          {tab === 'tickets' && <TicketsView tickets={shownTickets} sources={sources} hits={hits} onSelect={select} />}
 
-          {tab === 'details' && <DetailsView id={selected} tickets={shownTickets} sources={sources} />}
+          {tab === 'upstream' && (
+            <UpstreamView sources={sources} applied={applied} alerts={alerts} onChange={makeUpstreamChange} onOpenAlerts={() => setTab('alerts')} />
+          )}
+
+          {tab === 'alerts' && <AlertsView alerts={alerts} tickets={tickets} sources={sources} onResolve={resolveAlert} />}
+
+          {tab === 'details' && <DetailsView id={selected} tickets={shownTickets} sources={sources} hits={hits} fixNotes={fixNotes} />}
 
           {tab === 'log' && (
             <ol className="log">
@@ -289,118 +405,348 @@ export default function App() {
   );
 }
 
-function AlertsView({
-  alert,
-  tickets,
-  onResolve,
-}: {
-  alert: Alert | null;
-  tickets: Ticket[];
-  onResolve: (action: 'approve' | 'hold', via: 'radar' | 'slack') => void;
-}) {
-  if (!alert) {
-    return <p className="muted">No alerts. Use “Simulate: upstream migrates orders” to see what happens when an upstream team moves a table without telling you.</p>;
-  }
-  const m = ORDERS_MIGRATION;
-  const affected = tickets.filter((t) => alert.affected.includes(t.id));
-  const done = alert.status === 'approved';
+function hitLabel(hit: Hit | undefined) {
+  if (hit === 'direct') return <span className="flag flag-direct">reads changed data</span>;
+  if (hit === 'downstream') return <span className="flag flag-downstream">at risk</span>;
+  return null;
+}
 
+function TicketsView({
+  tickets,
+  sources,
+  hits,
+  onSelect,
+}: {
+  tickets: Ticket[];
+  sources: Source[];
+  hits: Map<string, Hit>;
+  onSelect: (id: string) => void;
+}) {
+  const projects = [...new Set(tickets.map((t) => t.project))];
+  const sourceName = (id: string) => sources.find((s) => s.id === id)?.name ?? id;
   return (
     <div>
-      <div className={`card alert ${done ? 'resolved' : ''}`}>
-        <div className="alert-head">
-          <span className="level">Level 3 · needs approval</span>
-          <span className="muted">{alert.time}</span>
+      <p className="muted">Every project runs Idea → build (DB, data platform, data pipeline, BE, FE) → STG → QA → Prod. “After” is what must finish first. Click a row to see it on the radar.</p>
+      {projects.map((p) => (
+        <div key={p} className="project">
+          <h3>{p}</h3>
+          <table className="tickets">
+            <thead>
+              <tr>
+                <th>ID</th>
+                <th>Area</th>
+                <th>What to do</th>
+                <th>After</th>
+                <th>Reads</th>
+                <th>Status</th>
+              </tr>
+            </thead>
+            <tbody>
+              {tickets
+                .filter((t) => t.project === p)
+                .sort((a, b) => AREA_ORDER.indexOf(a.area) - AREA_ORDER.indexOf(b.area))
+                .map((t) => (
+                  <tr key={t.id} onClick={() => onSelect(t.id)}>
+                    <td className="nowrap">
+                      <span className="dot" style={{ background: PRIORITY_COLOR[t.priority] }} title={t.priority} /> {t.id}
+                    </td>
+                    <td>
+                      <span className="area">{AREA_SHORT[t.area]}</span>
+                    </td>
+                    <td>{t.title}</td>
+                    <td className="nowrap">{t.after?.join(', ') ?? '—'}</td>
+                    <td>{t.uses.length ? t.uses.map((u) => `${sourceName(u.source)} (${u.columns.join(', ')})`).join('; ') : '—'}</td>
+                    <td>
+                      {STATUS_WORD[t.status]}
+                      {hitLabel(hits.get(t.id))}
+                    </td>
+                  </tr>
+                ))}
+            </tbody>
+          </table>
         </div>
-        <h2>
-          <code>orders</code> moved to {m.newSystem}
-        </h2>
-        <p>
-          Now at <code>{m.newName}</code>. The old Redshift table stopped updating {m.staleDays} days ago. Nobody announced it — the radar found it by comparing table metadata.
-        </p>
-        <h3>Affected tickets</h3>
-        <ul className="plain">
-          {affected.map((t) => (
-            <li key={t.id}>
-              <strong>{t.id}</strong> {t.title} <span className={`prio prio-${t.priority}`}>{t.priority}</span>
-            </li>
-          ))}
-        </ul>
-        <h3>Suggested fix</h3>
-        <p>{m.fixSuggestion}</p>
-        {done ? (
-          <div className="decided decided-go">Approved — suggestions updated</div>
-        ) : (
-          <>
-            {alert.status === 'held' && <div className="decided decided-validate">On hold — reminder in 24 hours</div>}
-            <div className="buttons">
-              <button className="primary" onClick={() => onResolve('approve', 'radar')}>
-                Approve fix
-              </button>
-              <button onClick={() => onResolve('hold', 'radar')} disabled={alert.status === 'held'}>
-                Hold
-              </button>
-            </div>
-          </>
-        )}
-      </div>
-
-      <h3>Slack preview (test workspace)</h3>
-      <div className="slack">
-        <div className="slack-bot">Ticket Radar</div>
-        <p>
-          <strong>Needs your approval | major</strong>
-          <br />
-          <code>orders</code> moved to Databricks. Old table stale for {m.staleDays} days. {affected.length} of your tickets are affected; their suggestions are marked outdated.
-          <br />
-          Suggested: switch to <code>{m.newName}</code>, compare 30 days first.
-        </p>
-        <div className="slack-buttons">
-          <button disabled={done} onClick={() => onResolve('approve', 'slack')}>
-            Approve
-          </button>
-          <button disabled={done || alert.status === 'held'} onClick={() => onResolve('hold', 'slack')}>
-            Hold
-          </button>
-          <button disabled>Open radar</button>
-        </div>
-      </div>
-      <p className="fineprint">The Slack card is a local preview. Real Slack buttons need a backend that receives Slack callbacks.</p>
+      ))}
     </div>
   );
 }
 
-function DetailsView({ id, tickets, sources }: { id: string | null; tickets: Ticket[]; sources: Source[] }) {
+function UpstreamView({
+  sources,
+  applied,
+  alerts,
+  onChange,
+  onOpenAlerts,
+}: {
+  sources: Source[];
+  applied: Record<string, { at: string; alertId?: number }>;
+  alerts: Alert[];
+  onChange: (actionId: string) => void;
+  onOpenAlerts: () => void;
+}) {
+  return (
+    <div>
+      <p className="muted">
+        You are the upstream teams here. Make a change; nobody tells the teams downstream. The watcher only compares each table with its last snapshot, so it has to find the change on its own.
+      </p>
+      <div className="actions">
+        {UPSTREAM_ACTIONS.map((a) => {
+          const state = applied[a.id];
+          const alert = state?.alertId ? alerts.find((x) => x.id === state.alertId) : undefined;
+          return (
+            <div key={a.id} className="card action">
+              <div className="decision-head">
+                <div>
+                  <div className="team">{a.team}</div>
+                  <strong>{a.label}</strong>
+                </div>
+                <button className={state ? '' : 'primary'} disabled={!!state} onClick={() => onChange(a.id)}>
+                  {state ? 'Changed' : 'Make change'}
+                </button>
+              </div>
+              <p className="muted">{a.description}</p>
+              {state && (
+                <p className="action-status">
+                  Changed at {state.at}.{' '}
+                  {alert ? (
+                    <>
+                      Watcher found it at {alert.detectedAt}
+                      {alert.latencySec !== null ? ` (${alert.latencySec}s later)` : ''}: {LEVEL_WORD[alert.level]}.{' '}
+                      {alert.level > 1 && (
+                        <button className="link" onClick={onOpenAlerts}>
+                          View alert
+                        </button>
+                      )}
+                    </>
+                  ) : (
+                    <span className="waiting">Waiting for the next scan…</span>
+                  )}
+                </p>
+              )}
+            </div>
+          );
+        })}
+      </div>
+
+      <h3>What the watcher sees now</h3>
+      <table className="tickets">
+        <thead>
+          <tr>
+            <th>Table / service</th>
+            <th>System</th>
+            <th>Columns</th>
+            <th>Updated</th>
+          </tr>
+        </thead>
+        <tbody>
+          {sources.map((s) => (
+            <tr key={s.id}>
+              <td className="nowrap">{s.name}</td>
+              <td>{s.system}</td>
+              <td>{s.columns.join(', ')}</td>
+              <td className="nowrap">{s.lastUpdatedDaysAgo === 0 ? 'today' : `${s.lastUpdatedDaysAgo} days ago`}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+function AlertsView({
+  alerts,
+  tickets,
+  sources,
+  onResolve,
+}: {
+  alerts: Alert[];
+  tickets: Ticket[];
+  sources: Source[];
+  onResolve: (id: number, action: 'approve' | 'hold', via: 'radar' | 'slack') => void;
+}) {
+  if (alerts.length === 0) {
+    return <p className="muted">No alerts yet. Open the Upstream tab and make a change; the watcher will find it within {SCAN_SECONDS} seconds.</p>;
+  }
+  const ticket = (id: string) => tickets.find((t) => t.id === id);
+  return (
+    <div className="alerts">
+      {alerts.map((a) => {
+        const source = sources.find((s) => s.id === a.change.sourceId)!;
+        const steps: { label: string; state: 'done' | 'wait' | 'none' }[] = [
+          { label: 'Detected', state: 'done' },
+          { label: 'Impact traced', state: 'done' },
+          { label: a.level === 3 ? 'Slack sent' : a.level === 2 ? 'Added to digest' : 'Logged', state: 'done' },
+          {
+            label: a.level === 1 ? 'No action' : a.status === 'approved' ? 'Approved' : a.status === 'held' ? 'On hold' : 'Waiting for you',
+            state: a.level === 1 || a.status === 'approved' ? 'done' : a.status === 'held' ? 'wait' : 'wait',
+          },
+        ];
+        return (
+          <div key={a.id} className={`card alert level-${a.level} ${a.status}`}>
+            <div className="alert-head">
+              <span className="level">{LEVEL_WORD[a.level]}</span>
+              <span className="muted">{a.detectedAt}</span>
+            </div>
+            <h2>{a.change.summary}</h2>
+            <p className="muted">
+              Found by the watcher{a.latencySec !== null ? ` ${a.latencySec}s after the change` : ''}. Owner: {source.owner}. Nobody announced it.
+            </p>
+            <ol className="pipeline">
+              {steps.map((s) => (
+                <li key={s.label} className={s.state}>
+                  {s.label}
+                </li>
+              ))}
+            </ol>
+
+            {a.direct.length > 0 && (
+              <>
+                <h3>Reads the changed data</h3>
+                <ul className="plain">
+                  {a.direct.map((id) => {
+                    const t = ticket(id);
+                    return (
+                      <li key={id}>
+                        <strong>{id}</strong> <span className="area">{t ? AREA_SHORT[t.area] : ''}</span> {t?.title}
+                      </li>
+                    );
+                  })}
+                </ul>
+              </>
+            )}
+            {a.downstream.length > 0 && (
+              <>
+                <h3>Comes after them (at risk)</h3>
+                <div className="chips">
+                  {a.downstream.map((id) => {
+                    const t = ticket(id);
+                    return (
+                      <span key={id} className="chip">
+                        {id} <span className="area">{t ? AREA_SHORT[t.area] : ''}</span>
+                      </span>
+                    );
+                  })}
+                </div>
+              </>
+            )}
+            <h3>Suggested fix</h3>
+            <p>{a.fix}</p>
+
+            {a.level > 1 && a.status !== 'approved' && (
+              <>
+                {a.status === 'held' && <div className="decided decided-validate">On hold — reminder in 24 hours</div>}
+                <div className="buttons two">
+                  <button className="primary" onClick={() => onResolve(a.id, 'approve', 'radar')}>
+                    Approve fix
+                  </button>
+                  <button onClick={() => onResolve(a.id, 'hold', 'radar')} disabled={a.status === 'held'}>
+                    Hold
+                  </button>
+                </div>
+              </>
+            )}
+            {a.status === 'approved' && <div className="decided decided-go">Approved — suggestions updated</div>}
+
+            {a.level === 3 && (
+              <details>
+                <summary>Slack message (test workspace preview)</summary>
+                <div className="slack">
+                  <div className="slack-bot">Ticket Radar</div>
+                  <p>
+                    <strong>Needs your approval</strong>
+                    <br />
+                    {a.change.summary}. {a.direct.length} ticket{a.direct.length > 1 ? 's' : ''} read it ({a.direct.join(', ')})
+                    {a.downstream.length ? ` and ${a.downstream.length} come after them` : ''}.
+                    <br />
+                    Suggested: {a.fix}
+                  </p>
+                  <div className="slack-buttons">
+                    <button disabled={a.status === 'approved'} onClick={() => onResolve(a.id, 'approve', 'slack')}>
+                      Approve
+                    </button>
+                    <button disabled={a.status !== 'open'} onClick={() => onResolve(a.id, 'hold', 'slack')}>
+                      Hold
+                    </button>
+                    <button disabled>Open radar</button>
+                  </div>
+                </div>
+              </details>
+            )}
+          </div>
+        );
+      })}
+      <p className="fineprint">Slack messages are local previews. Real Slack buttons need a backend that receives Slack callbacks.</p>
+    </div>
+  );
+}
+
+function DetailsView({
+  id,
+  tickets,
+  sources,
+  hits,
+  fixNotes,
+}: {
+  id: string | null;
+  tickets: Ticket[];
+  sources: Source[];
+  hits: Map<string, Hit>;
+  fixNotes: Record<string, string>;
+}) {
   const ticket = tickets.find((t) => t.id === id);
   const source = sources.find((s) => s.id === id);
-  const sourceName = (sid: string) => sources.find((s) => s.id === sid)?.name ?? sid;
 
   if (ticket) {
+    const unblocks = tickets.filter((t) => t.after?.includes(ticket.id));
+    const hit = hits.get(ticket.id);
     return (
       <div className="card">
         <div className="decision-head">
           <h2>
-            {ticket.id} · {ticket.title}
+            {ticket.id} · {ticket.short}
           </h2>
           <span className={`prio prio-${ticket.priority}`}>{ticket.priority}</span>
         </div>
         <dl>
+          <dt>Area</dt>
+          <dd>
+            {ticket.area} · {ticket.project}
+          </dd>
+          <dt>What to do</dt>
+          <dd>{ticket.title}</dd>
           <dt>Status</dt>
-          <dd>{STATUS_WORD[ticket.status]}</dd>
-          <dt>Depends on</dt>
-          <dd>{ticket.dependsOn.map(sourceName).join(', ')}</dd>
-          {ticket.after && (
-            <>
-              <dt>Lands after</dt>
-              <dd>{ticket.after.join(', ')}</dd>
-            </>
-          )}
+          <dd>
+            {STATUS_WORD[ticket.status]}
+            {hitLabel(hit)}
+          </dd>
+          <dt>Reads</dt>
+          <dd>
+            {ticket.uses.length
+              ? ticket.uses.map((u) => {
+                  const s = sources.find((x) => x.id === u.source);
+                  return (
+                    <div key={u.source}>
+                      {s?.name ?? u.source}:{' '}
+                      {u.columns.map((c, i) => (
+                        <span key={c} className={s && !s.columns.includes(c) ? 'missing' : ''}>
+                          {c}
+                          {i < u.columns.length - 1 ? ', ' : ''}
+                        </span>
+                      ))}
+                    </div>
+                  );
+                })
+              : 'Nothing directly'}
+          </dd>
+          <dt>After</dt>
+          <dd>{ticket.after?.join(', ') ?? '—'}</dd>
+          <dt>Unblocks</dt>
+          <dd>{unblocks.length ? unblocks.map((t) => t.id).join(', ') : '—'}</dd>
           <dt>Acceptance</dt>
           <dd>{ticket.acceptance}</dd>
           <dt>Agent suggestion</dt>
-          <dd className={ticket.outdated ? 'outdated' : ''}>
-            {ticket.suggestion}
-            {ticket.outdated && <em> Outdated: upstream changed.</em>}
+          <dd className={hit === 'direct' ? 'outdated' : ''}>
+            {fixNotes[ticket.id] ?? ticket.suggestion}
+            {hit === 'direct' && <em> Outdated: upstream changed.</em>}
           </dd>
         </dl>
       </div>
@@ -408,7 +754,7 @@ function DetailsView({ id, tickets, sources }: { id: string | null; tickets: Tic
   }
 
   if (source) {
-    const users = tickets.filter((t) => t.dependsOn.includes(source.id));
+    const readers = tickets.filter((t) => t.uses.some((u) => u.source === source.id));
     return (
       <div className="card">
         <h2>{source.name}</h2>
@@ -418,12 +764,26 @@ function DetailsView({ id, tickets, sources }: { id: string | null; tickets: Tic
             {source.system}
             {source.migratingTo ? ` (announced migration to ${source.migratingTo})` : ''}
           </dd>
-          <dt>Used by</dt>
-          <dd>{users.length ? users.map((t) => `${t.id} ${t.title}`).join(' · ') : 'No tickets'}</dd>
+          <dt>Owner</dt>
+          <dd>{source.owner}</dd>
+          <dt>Columns</dt>
+          <dd>{source.columns.join(', ')}</dd>
+          <dt>Updated</dt>
+          <dd>{source.lastUpdatedDaysAgo === 0 ? 'today' : `${source.lastUpdatedDaysAgo} days ago`}</dd>
+          <dt>Read by</dt>
+          <dd>
+            {readers.length
+              ? readers.map((t) => (
+                  <div key={t.id}>
+                    {t.id} {AREA_SHORT[t.area]} · {t.uses.find((u) => u.source === source.id)!.columns.join(', ')}
+                  </div>
+                ))
+              : 'No tickets'}
+          </dd>
         </dl>
       </div>
     );
   }
 
-  return <p className="muted">Click a ticket or a table on the radar to see its details.</p>;
+  return <p className="muted">Click a ticket or a table on the radar, or a row in the Tickets tab, to see its details.</p>;
 }

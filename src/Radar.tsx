@@ -3,7 +3,6 @@ import {
   forceCollide,
   forceLink,
   forceManyBody,
-  forceRadial,
   forceSimulation,
   forceX,
   forceY,
@@ -11,35 +10,38 @@ import {
   type SimulationLinkDatum,
   type SimulationNodeDatum,
 } from 'd3-force';
-import type { Priority, Source, Ticket } from './data';
+import { AREA_SHORT, type Area, type Priority, type Source, type Ticket } from './data';
 
-// An Obsidian-style graph view: round nodes sized by connections, thin gray links,
-// hover to light up neighbors, drag nodes, scroll to zoom, drag the background to pan.
-// A weak radial force keeps the "radar" structure: console in the center,
-// tickets on the inner ring, tables and services on the outer ring.
+// An Obsidian-style graph view laid out like a radar.
+// Each project gets a slice of the circle. Work goes out from the console:
+// the Idea sits near the center, Database / Data work sits out near the tables it reads,
+// Backend and Frontend come back in, and STG → QA → Prod return to the console.
+
+export type Hit = 'direct' | 'downstream';
 
 interface Props {
   tickets: Ticket[];
   sources: Source[];
-  alertSourceId: string | null;
-  affectedIds: Set<string>;
+  changedSources: Set<string>;
+  hits: Map<string, Hit>;
   selectedId: string | null;
   onSelect: (id: string) => void;
 }
 
 type Kind = 'console' | 'ticket' | 'source';
+type LinkKind = 'start' | 'return' | 'reads' | 'after';
 
 interface GNode extends SimulationNodeDatum {
   id: string;
   kind: Kind;
   degree: number;
-  hx: number; // home position on its ring, so the graph spreads evenly
+  hx: number;
   hy: number;
 }
 
 interface GLink extends SimulationLinkDatum<GNode> {
   id: string;
-  kind: 'spoke' | 'dep';
+  kind: LinkKind;
 }
 
 interface Drag {
@@ -59,14 +61,34 @@ export const PRIORITY_COLOR: Record<Priority, string> = {
 };
 const ACCENT = '#8b6cef';
 const ALERT = '#e5484d';
+const WARN = '#e9b949';
 const SOURCE_FILL = '#6f6f78';
 const BG = '#1e1e1e';
-const RING: Record<Kind, number> = { console: 0, ticket: 140, source: 255 };
+const SOURCE_R = 300;
 
-const radius = (n: GNode) => (n.kind === 'console' ? 16 : 5 + Math.sqrt(n.degree) * 3);
+// Where each kind of work sits inside its project's slice: angle offset (fraction of the slice) and radius.
+const SLOT: Record<Area, { at: number; r: number }> = {
+  Idea: { at: -0.4, r: 80 },
+  Database: { at: -0.3, r: 225 },
+  'Data platform': { at: -0.17, r: 240 },
+  'Data pipeline': { at: -0.04, r: 240 },
+  Backend: { at: 0.06, r: 180 },
+  Frontend: { at: 0.2, r: 150 },
+  STG: { at: 0.28, r: 130 },
+  QA: { at: 0.35, r: 108 },
+  Prod: { at: 0.42, r: 86 },
+};
+
+const radius = (n: GNode) => (n.kind === 'console' ? 16 : n.kind === 'source' ? 6 + Math.sqrt(n.degree) * 2.5 : 5 + Math.sqrt(n.degree) * 2);
 const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
 
-export function Radar({ tickets, sources, alertSourceId, affectedIds, selectedId, onSelect }: Props) {
+function circularMean(angles: number[]) {
+  const x = angles.reduce((s, a) => s + Math.cos(a), 0);
+  const y = angles.reduce((s, a) => s + Math.sin(a), 0);
+  return Math.atan2(y, x);
+}
+
+export function Radar({ tickets, sources, changedSources, hits, selectedId, onSelect }: Props) {
   const svgRef = useRef<SVGSVGElement>(null);
   const simRef = useRef<Simulation<GNode, GLink> | null>(null);
   const nodesRef = useRef<GNode[]>([]);
@@ -77,20 +99,26 @@ export function Radar({ tickets, sources, alertSourceId, affectedIds, selectedId
   const [view, setView] = useState({ x: 0, y: 0, k: 1 });
   const [hovered, setHovered] = useState<string | null>(null);
 
+  const projects = useMemo(() => [...new Set(tickets.map((t) => t.project))], [tickets]);
+  const sliceAngle = (p: number) => -Math.PI / 2 + (p / Math.max(projects.length, 1)) * Math.PI * 2;
+  const sliceWidth = (Math.PI * 2) / Math.max(projects.length, 1);
+
   // Only the graph's shape restarts the physics; status or priority changes just re-render.
   const structure = useMemo(() => {
+    const ticketIds = new Set(tickets.map((t) => t.id));
     const sourceIds = new Set(sources.map((s) => s.id));
     const nodes: { id: string; kind: Kind }[] = [
       { id: 'console', kind: 'console' },
       ...tickets.map((t) => ({ id: t.id, kind: 'ticket' as const })),
       ...sources.map((s) => ({ id: s.id, kind: 'source' as const })),
     ];
-    const links = [
-      ...tickets.map((t) => ({ id: `console>${t.id}`, s: 'console', t: t.id, kind: 'spoke' as const })),
-      ...tickets.flatMap((t) =>
-        t.dependsOn.filter((sid) => sourceIds.has(sid)).map((sid) => ({ id: `${t.id}>${sid}`, s: t.id, t: sid, kind: 'dep' as const })),
-      ),
-    ];
+    const links: { id: string; s: string; t: string; kind: LinkKind }[] = [];
+    for (const t of tickets) {
+      if (t.area === 'Idea') links.push({ id: `console>${t.id}`, s: 'console', t: t.id, kind: 'start' });
+      if (t.area === 'Prod') links.push({ id: `${t.id}>console`, s: t.id, t: 'console', kind: 'return' });
+      for (const u of t.uses) if (sourceIds.has(u.source)) links.push({ id: `${u.source}>${t.id}`, s: u.source, t: t.id, kind: 'reads' });
+      for (const a of t.after ?? []) if (ticketIds.has(a)) links.push({ id: `${a}>${t.id}`, s: a, t: t.id, kind: 'after' });
+    }
     return { nodes, links, key: [...nodes.map((n) => n.id), ...links.map((l) => l.id)].join('|') };
   }, [tickets, sources]);
 
@@ -100,39 +128,33 @@ export function Radar({ tickets, sources, alertSourceId, affectedIds, selectedId
       degree.set(l.s, (degree.get(l.s) ?? 0) + 1);
       degree.set(l.t, (degree.get(l.t) ?? 0) + 1);
     }
-    // Home angles: sources evenly around the outer ring; each ticket sits near
-    // the average angle of the sources it depends on, then tickets are spread evenly in that order.
-    const sourceIds = structure.nodes.filter((n) => n.kind === 'source').map((n) => n.id);
-    const sourceAngle = new Map(sourceIds.map((id, j) => [id, -Math.PI / 2 + (j / sourceIds.length) * Math.PI * 2]));
-    const ticketDeps = new Map<string, string[]>();
-    for (const l of structure.links) if (l.kind === 'dep') ticketDeps.set(l.s, [...(ticketDeps.get(l.s) ?? []), l.t]);
-    const meanAngle = (ids: string[]) => {
-      const sx = ids.reduce((s, id) => s + Math.cos(sourceAngle.get(id) ?? 0), 0);
-      const sy = ids.reduce((s, id) => s + Math.sin(sourceAngle.get(id) ?? 0), 0);
-      return Math.atan2(sy, sx);
-    };
-    const ticketIds = structure.nodes
-      .filter((n) => n.kind === 'ticket')
-      .map((n) => ({ id: n.id, a: meanAngle(ticketDeps.get(n.id) ?? []) }))
-      .sort((p, q) => p.a - q.a)
-      .map((p) => p.id);
-    const start = ticketIds.length ? meanAngle(ticketDeps.get(ticketIds[0]) ?? []) : 0;
-    const ticketAngle = new Map(ticketIds.map((id, i) => [id, start + (i / ticketIds.length) * Math.PI * 2]));
+
+    // Home positions: each ticket in its project's slice at its area's slot.
+    const home = new Map<string, { x: number; y: number; a: number }>();
+    projects.forEach((project, p) => {
+      const mine = tickets.filter((t) => t.project === project);
+      const byArea = new Map<Area, Ticket[]>();
+      for (const t of mine) byArea.set(t.area, [...(byArea.get(t.area) ?? []), t]);
+      for (const [area, list] of byArea) {
+        list.forEach((t, i) => {
+          const spread = (i - (list.length - 1) / 2) * 0.1;
+          const a = sliceAngle(p) + (SLOT[area].at + spread) * sliceWidth;
+          const r = SLOT[area].r + (list.length > 1 ? (i % 2) * 18 : 0);
+          home.set(t.id, { x: r * Math.cos(a), y: r * Math.sin(a), a });
+        });
+      }
+    });
+    // Sources sit on the outer ring, near the tickets that read them.
+    sources.forEach((s, j) => {
+      const readers = tickets.filter((t) => t.uses.some((u) => u.source === s.id)).map((t) => home.get(t.id)!.a);
+      const a = readers.length ? circularMean(readers) : -Math.PI / 2 + (j / sources.length) * Math.PI * 2;
+      home.set(s.id, { x: SOURCE_R * Math.cos(a), y: SOURCE_R * Math.sin(a), a });
+    });
 
     const nodes: GNode[] = structure.nodes.map((n) => {
+      const h = home.get(n.id) ?? { x: 0, y: 0 };
       const prev = posRef.current.get(n.id);
-      const angle = n.kind === 'source' ? sourceAngle.get(n.id)! : n.kind === 'ticket' ? ticketAngle.get(n.id)! : 0;
-      const hx = RING[n.kind] * Math.cos(angle);
-      const hy = RING[n.kind] * Math.sin(angle);
-      const node: GNode = {
-        id: n.id,
-        kind: n.kind,
-        degree: degree.get(n.id) ?? 0,
-        hx,
-        hy,
-        x: prev?.x ?? hx,
-        y: prev?.y ?? hy,
-      };
+      const node: GNode = { id: n.id, kind: n.kind, degree: degree.get(n.id) ?? 0, hx: h.x, hy: h.y, x: prev?.x ?? h.x, y: prev?.y ?? h.y };
       if (n.kind === 'console') {
         node.fx = 0;
         node.fy = 0;
@@ -144,13 +166,12 @@ export function Radar({ tickets, sources, alertSourceId, affectedIds, selectedId
     linksRef.current = links;
 
     const sim = forceSimulation<GNode>(nodes)
-      .force('link', forceLink<GNode, GLink>(links).id((d) => d.id).distance((l) => (l.kind === 'spoke' ? 110 : 90)).strength(0.25))
-      .force('charge', forceManyBody<GNode>().strength(-140))
-      .force('collide', forceCollide<GNode>().radius((d) => radius(d) + 14))
-      .force('radial', forceRadial<GNode>((d) => RING[d.kind], 0, 0).strength(0.3))
-      .force('homeX', forceX<GNode>((d) => d.hx).strength(0.12))
-      .force('homeY', forceY<GNode>((d) => d.hy).strength(0.12))
-      .alpha(posRef.current.size ? 0.5 : 1)
+      .force('link', forceLink<GNode, GLink>(links).id((d) => d.id).strength(0.03))
+      .force('charge', forceManyBody<GNode>().strength(-60))
+      .force('collide', forceCollide<GNode>().radius((d) => radius(d) + 12))
+      .force('homeX', forceX<GNode>((d) => d.hx).strength(0.22))
+      .force('homeY', forceY<GNode>((d) => d.hy).strength(0.22))
+      .alpha(posRef.current.size ? 0.6 : 1)
       .on('tick', () => {
         for (const n of nodes) posRef.current.set(n.id, { x: n.x ?? 0, y: n.y ?? 0 });
         setFrame((f) => f + 1);
@@ -248,38 +269,77 @@ export function Radar({ tickets, sources, alertSourceId, affectedIds, selectedId
       <svg
         ref={svgRef}
         className="graph"
-        viewBox="-320 -310 640 620"
+        viewBox="-370 -360 740 720"
         role="img"
-        aria-label="Dependency graph"
+        aria-label="Dependency radar"
         onPointerDown={(e) => startDrag(e, 'pan')}
         onPointerMove={onMove}
         onPointerUp={endDrag}
         onPointerCancel={endDrag}
       >
-        <g transform={`translate(${view.x} ${view.y}) scale(${view.k})`}>
-          {[RING.ticket, RING.source].map((r) => (
-            <circle key={r} cx={0} cy={0} r={r} className="ring" />
+        <defs>
+          {[
+            ['arrow', '#6b6b75'],
+            ['arrow-accent', ACCENT],
+            ['arrow-alert', ALERT],
+            ['arrow-warn', WARN],
+          ].map(([id, color]) => (
+            <marker key={id} id={id} viewBox="0 0 10 10" refX="9" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
+              <path d="M0 0L10 5L0 10z" fill={color} />
+            </marker>
           ))}
+        </defs>
+        <g transform={`translate(${view.x} ${view.y}) scale(${view.k})`}>
+          <circle cx={0} cy={0} r={SOURCE_R} className="ring" />
+          {projects.map((p, i) => {
+            const a = sliceAngle(i);
+            const edge = a - sliceWidth / 2;
+            return (
+              <g key={p}>
+                {projects.length > 1 && (
+                  <line x1={40 * Math.cos(edge)} y1={40 * Math.sin(edge)} x2={340 * Math.cos(edge)} y2={340 * Math.sin(edge)} className="slice" />
+                )}
+                <text x={345 * Math.cos(a)} y={345 * Math.sin(a) + 4} className="project-label">
+                  {p}
+                </text>
+              </g>
+            );
+          })}
 
           {links.map((l) => {
             const s = l.source as GNode;
             const t = l.target as GNode;
-            const alert = l.kind === 'dep' && t.id === alertSourceId && affectedIds.has(s.id);
+            const sx = s.x ?? 0;
+            const sy = s.y ?? 0;
+            const tx = t.x ?? 0;
+            const ty = t.y ?? 0;
+            const len = Math.hypot(tx - sx, ty - sy) || 1;
+            const gap = radius(t) + 3;
+            const ex = tx - ((tx - sx) / len) * gap;
+            const ey = ty - ((ty - sy) / len) * gap;
+
+            const red = l.kind === 'reads' && changedSources.has(s.id) && hits.get(t.id) === 'direct';
+            const amber = l.kind === 'after' && hits.has(s.id) && hits.get(t.id) === 'downstream';
             const touches = !!hovered && (s.id === hovered || t.id === hovered);
-            const draft = ticketById.get(s.id)?.status === 'draft' || ticketById.get(t.id)?.status === 'draft';
-            const opacity = hovered ? (touches ? 1 : 0.07) : l.kind === 'spoke' ? 0.45 : 0.75;
+            const draft = ticketById.get(t.id)?.status === 'draft';
+            const base = l.kind === 'start' || l.kind === 'return' ? ACCENT : '#6b6b75';
+            const stroke = red ? ALERT : amber ? WARN : touches ? ACCENT : base;
+            const marker = red ? 'arrow-alert' : amber ? 'arrow-warn' : touches || l.kind === 'start' || l.kind === 'return' ? 'arrow-accent' : 'arrow';
+            const quiet = l.kind === 'start' || l.kind === 'return' ? 0.35 : l.kind === 'reads' ? 0.45 : 0.75;
+            const opacity = red || amber ? 1 : hovered ? (touches ? 1 : 0.06) : quiet;
             return (
               <line
                 key={l.id}
-                x1={s.x}
-                y1={s.y}
-                x2={t.x}
-                y2={t.y}
-                stroke={alert ? ALERT : touches ? ACCENT : l.kind === 'spoke' ? '#4a4a4a' : '#5c5c63'}
-                strokeWidth={alert ? 2 : touches ? 1.6 : 1}
-                strokeDasharray={alert ? undefined : draft ? '4 4' : undefined}
-                opacity={alert ? 1 : opacity}
-                className={alert ? 'edge-alert' : undefined}
+                x1={sx}
+                y1={sy}
+                x2={ex}
+                y2={ey}
+                stroke={stroke}
+                strokeWidth={red || amber ? 2 : touches ? 1.6 : 1}
+                strokeDasharray={red || amber ? undefined : draft || l.kind === 'reads' ? '4 4' : undefined}
+                opacity={opacity}
+                markerEnd={`url(#${marker})`}
+                className={red ? 'edge-alert' : amber ? 'edge-warn' : undefined}
               />
             );
           })}
@@ -292,32 +352,43 @@ export function Radar({ tickets, sources, alertSourceId, affectedIds, selectedId
             const y = n.y ?? 0;
             const isHover = n.id === hovered;
             const isSelected = n.id === selectedId;
-            const alerted = n.id === alertSourceId || affectedIds.has(n.id);
+            const hit = hits.get(n.id);
+            const changed = changedSources.has(n.id);
             const draft = ticket?.status === 'draft';
+            const done = ticket?.status === 'done';
             const color =
-              n.kind === 'console' ? ACCENT : ticket ? PRIORITY_COLOR[ticket.priority] : n.id === alertSourceId ? ALERT : SOURCE_FILL;
-            const emphasized = isHover || isSelected || alerted || n.kind === 'console';
+              n.kind === 'console' ? ACCENT : ticket ? PRIORITY_COLOR[ticket.priority] : changed ? ALERT : SOURCE_FILL;
+            const emphasized = isHover || isSelected || !!hit || changed || n.kind === 'console';
             const labelOpacity = hovered ? (lit(n.id) ? 1 : 0.08) : emphasized ? 1 : zoomLabelAlpha;
+            // Like Obsidian: short tags by default, full names on hover, selection or when zoomed in.
+            const full = isHover || isSelected || view.k >= 1.6;
             const label =
               n.kind === 'console'
                 ? 'Console'
                 : ticket
-                  ? isHover || isSelected
-                    ? `${ticket.id} · ${ticket.title}`
-                    : ticket.id
+                  ? full
+                    ? `${AREA_SHORT[ticket.area]} · ${ticket.short}`
+                    : AREA_SHORT[ticket.area]
                   : (source?.name ?? n.id);
-            const sub = source && (isHover || isSelected || n.id === alertSourceId) ? `${source.system}${source.migratingTo ? ` → ${source.migratingTo}` : ''}` : null;
+            const sub = ticket
+              ? isHover || isSelected
+                ? `${ticket.id} · ${ticket.status.replace('_', ' ')}`
+                : null
+              : source && (isHover || isSelected || changed)
+                ? source.system
+                : null;
 
             return (
               <g
                 key={n.id}
                 className="gnode"
-                opacity={lit(n.id) ? 1 : 0.18}
+                opacity={lit(n.id) ? (done && !emphasized ? 0.55 : 1) : 0.15}
                 onPointerDown={(e) => startDrag(e, 'node', n.id)}
                 onPointerEnter={() => !dragRef.current && setHovered(n.id)}
                 onPointerLeave={() => !dragRef.current && setHovered(null)}
               >
-                {alerted && <circle cx={x} cy={y} r={r + 6} className="pulse" />}
+                {(hit === 'direct' || changed) && <circle cx={x} cy={y} r={r + 6} className="pulse" />}
+                {hit === 'downstream' && <circle cx={x} cy={y} r={r + 4} fill="none" stroke={WARN} strokeWidth={1.5} strokeDasharray="3 2" />}
                 {(isSelected || isHover) && <circle cx={x} cy={y} r={r + 4} fill="none" stroke={ACCENT} strokeWidth={1.5} />}
                 <circle
                   cx={x}
@@ -328,12 +399,12 @@ export function Radar({ tickets, sources, alertSourceId, affectedIds, selectedId
                   strokeWidth={draft ? 1.5 : 0}
                   strokeDasharray={draft ? '3 2' : undefined}
                 />
-                {ticket?.status === 'needs_review' && <circle cx={x + r * 0.8} cy={y - r * 0.8} r={3.5} fill={ALERT} />}
-                <text x={x} y={y + r + 13} className={`glabel ${emphasized ? 'strong' : ''}`} opacity={labelOpacity}>
+                {ticket?.status === 'in_progress' && <circle cx={x} cy={y} r={2.5} fill={BG} />}
+                <text x={x} y={y + r + 12} className={`glabel ${emphasized ? 'strong' : ''}`} opacity={labelOpacity}>
                   {label}
                 </text>
                 {sub && (
-                  <text x={x} y={y + r + 26} className="gsub" opacity={labelOpacity}>
+                  <text x={x} y={y + r + 24} className="gsub" opacity={labelOpacity}>
                     {sub}
                   </text>
                 )}
