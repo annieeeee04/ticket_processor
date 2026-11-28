@@ -1,7 +1,7 @@
 # One pipeline from pull request to production.
 #
-#   PR or push to a work branch:   checks ─ test ─ docker                     (CI only)
-#   release/<x.y.z> PR merged:     test ─ docker ─▶ [your approval] ─▶ deploy ─▶ health ─▶ publish
+#   PR or push to a work branch:   checks ─ test ─ backend ─ docker           (CI only)
+#   release/<x.y.z> PR merged:     test ─ backend ─ docker ─▶ [your approval] ─▶ deploy ─▶ health ─▶ publish
 #   Every 30 minutes:              health                                     (is production up?)
 #   Run workflow with a version:   [your approval] ─▶ deploy ─▶ health          (rollback)
 #
@@ -88,6 +88,49 @@ jobs:
       - name: Check the health file was built
         run: node -e "const h=require('./dist/health.json'); if(h.status!=='ok') process.exit(1); console.log(h)"
 
+  backend:
+    name: Backend lint, migrations and tests
+    if: >-
+      (github.event_name == 'pull_request' && github.event.action != 'closed') ||
+      github.event_name == 'push' ||
+      (github.event.action == 'closed' && github.event.pull_request.merged && startsWith(github.event.pull_request.head.ref, 'release/'))
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          # Throwaway test database that lives only for this job: no password at all,
+          # so there is nothing for secret scanners to flag.
+          POSTGRES_HOST_AUTH_METHOD: trust
+          POSTGRES_DB: radar_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      TEST_DATABASE_URL: postgresql://postgres@localhost:5432/radar_test
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.merged && github.event.pull_request.merge_commit_sha || '' }}
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - run: uv sync --locked
+      - run: uv run ruff check .
+      - run: uv run ruff format --check .
+      - name: Tests (run every migration down and up, then the API against seeded data)
+        run: uv run pytest -q
+      - name: Migrations match the table definitions
+        env:
+          DATABASE_URL: ${{ env.TEST_DATABASE_URL }}
+        run: uv run alembic upgrade head && uv run alembic check
+
   docker:
     name: Docker image builds
     if: >-
@@ -120,12 +163,12 @@ jobs:
   # ── 2 + 3. Approval, then deploy ─────────────────────────────────────────────
   deploy:
     name: Deploy to production
-    needs: [test, docker]
+    needs: [test, backend, docker]
     # Release merge: only after CI passed. Rollback (manual run): CI is skipped on purpose.
     if: >-
       !cancelled() && (
         (github.event.action == 'closed' && github.event.pull_request.merged && startsWith(github.event.pull_request.head.ref, 'release/') &&
-          needs.test.result == 'success' && needs.docker.result == 'success') ||
+          needs.test.result == 'success' && needs.backend.result == 'success' && needs.docker.result == 'success') ||
         github.event_name == 'workflow_dispatch'
       )
     runs-on: ubuntu-latest

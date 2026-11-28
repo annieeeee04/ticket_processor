@@ -1,0 +1,423 @@
+{
+  "sources": [
+    {
+      "id": "orders",
+      "name": "public.orders",
+      "system": "Redshift",
+      "owner": "Data Platform team",
+      "columns": [
+        "order_id",
+        "account_id",
+        "amount_usd",
+        "status",
+        "created_at"
+      ],
+      "lastUpdatedDaysAgo": 0
+    },
+    {
+      "id": "usage_events",
+      "name": "usage_events",
+      "system": "MongoDB",
+      "owner": "Data Platform team",
+      "columns": [
+        "event_id",
+        "account_id",
+        "feature",
+        "quantity",
+        "ts"
+      ],
+      "lastUpdatedDaysAgo": 0,
+      "migratingTo": "Databricks"
+    },
+    {
+      "id": "accounts",
+      "name": "accounts",
+      "system": "PostgreSQL",
+      "owner": "Accounts team",
+      "columns": [
+        "account_id",
+        "name",
+        "plan_id",
+        "admin_email"
+      ],
+      "lastUpdatedDaysAgo": 0
+    },
+    {
+      "id": "invoices",
+      "name": "invoices",
+      "system": "PostgreSQL",
+      "owner": "Billing team",
+      "columns": [
+        "invoice_id",
+        "account_id",
+        "total_usd",
+        "issued_at"
+      ],
+      "lastUpdatedDaysAgo": 0
+    },
+    {
+      "id": "billing_svc",
+      "name": "billing-service",
+      "system": "Service",
+      "owner": "Billing team",
+      "columns": [
+        "POST /invoices/render"
+      ],
+      "lastUpdatedDaysAgo": 0
+    },
+    {
+      "id": "notify_svc",
+      "name": "notification-service",
+      "system": "Service",
+      "owner": "Platform team",
+      "columns": [
+        "POST /send"
+      ],
+      "lastUpdatedDaysAgo": 0
+    }
+  ],
+  "tickets": [
+    {
+      "id": "RR-0",
+      "project": "Revenue report",
+      "area": "Idea",
+      "short": "Idea approved",
+      "title": "Idea: Monthly revenue report for Finance. PM and TPM agree on scope and expected revenue.",
+      "priority": "major",
+      "uses": [],
+      "acceptance": "Decision recorded with revenue estimate and assumptions.",
+      "suggestion": "Use the decision card as the record.",
+      "status": "done"
+    },
+    {
+      "id": "RR-1",
+      "project": "Revenue report",
+      "area": "Data pipeline",
+      "short": "Monthly revenue job",
+      "title": "Nightly job: sum orders into monthly revenue per account (revenue_monthly table)",
+      "priority": "major",
+      "uses": [
+        {
+          "source": "orders",
+          "columns": [
+            "account_id",
+            "amount_usd",
+            "created_at"
+          ]
+        }
+      ],
+      "after": [
+        "RR-0"
+      ],
+      "acceptance": "Monthly totals match the finance close within 0.5%.",
+      "suggestion": "Read public.orders incrementally by created_at; upsert into revenue_monthly.",
+      "status": "in_progress"
+    },
+    {
+      "id": "RR-2",
+      "project": "Revenue report",
+      "area": "Backend",
+      "short": "Revenue API",
+      "title": "API: GET /reports/revenue?month= returns revenue per account with account names",
+      "priority": "major",
+      "uses": [
+        {
+          "source": "accounts",
+          "columns": [
+            "account_id",
+            "name"
+          ]
+        }
+      ],
+      "after": [
+        "RR-1"
+      ],
+      "acceptance": "Responds in under 500 ms for a full month.",
+      "suggestion": "Join revenue_monthly with accounts on account_id; cache per month.",
+      "status": "todo"
+    },
+    {
+      "id": "RR-3",
+      "project": "Revenue report",
+      "area": "Frontend",
+      "short": "Revenue report page",
+      "title": "Revenue report page: month picker, table by account, CSV download",
+      "priority": "medium",
+      "uses": [],
+      "after": [
+        "RR-2"
+      ],
+      "acceptance": "CSV opens in Excel with correct currency formatting.",
+      "suggestion": "Reuse the existing table component; stream the CSV from the API.",
+      "status": "todo"
+    },
+    {
+      "id": "RR-4",
+      "project": "Revenue report",
+      "area": "STG",
+      "short": "Deploy to staging",
+      "title": "Deploy all changes to staging and run smoke tests",
+      "priority": "medium",
+      "uses": [],
+      "after": [
+        "RR-3"
+      ],
+      "acceptance": "Smoke tests pass on staging.",
+      "suggestion": "Deploy behind a feature flag that is off by default.",
+      "status": "todo"
+    },
+    {
+      "id": "RR-5",
+      "project": "Revenue report",
+      "area": "QA",
+      "short": "QA sign-off",
+      "title": "QA on staging: run the test plan and regression suite, then sign off",
+      "priority": "medium",
+      "uses": [],
+      "after": [
+        "RR-4"
+      ],
+      "acceptance": "No open major bugs; QA sign-off recorded.",
+      "suggestion": "Write the test plan from each ticket’s acceptance criteria.",
+      "status": "todo"
+    },
+    {
+      "id": "RR-6",
+      "project": "Revenue report",
+      "area": "Prod",
+      "short": "Release to prod",
+      "title": "Release to production, turn on the feature flag, monitor for 24 hours",
+      "priority": "major",
+      "uses": [],
+      "after": [
+        "RR-5"
+      ],
+      "acceptance": "No error-rate increase in the 24 hours after release.",
+      "suggestion": "Roll out to 10% of accounts first.",
+      "status": "todo"
+    },
+    {
+      "id": "CR-0",
+      "project": "Churn risk",
+      "area": "Idea",
+      "short": "Idea approved",
+      "title": "Idea: Show churn risk on the account page. PM and TPM agree on scope and expected revenue.",
+      "priority": "major",
+      "uses": [],
+      "acceptance": "Decision recorded with revenue estimate and assumptions.",
+      "suggestion": "Use the decision card as the record.",
+      "status": "done"
+    },
+    {
+      "id": "CR-1",
+      "project": "Churn risk",
+      "area": "Backend",
+      "short": "Churn score API",
+      "title": "API: GET /accounts/:id/churn-risk scores the last 90 days of orders and usage",
+      "priority": "medium",
+      "uses": [
+        {
+          "source": "orders",
+          "columns": [
+            "account_id",
+            "status",
+            "created_at"
+          ]
+        },
+        {
+          "source": "usage_events",
+          "columns": [
+            "account_id",
+            "quantity",
+            "ts"
+          ]
+        }
+      ],
+      "after": [
+        "CR-0"
+      ],
+      "acceptance": "Score is between 0 and 100 and documented in the API spec.",
+      "suggestion": "Compute the score on request; cache it for 24 hours per account.",
+      "status": "in_progress"
+    },
+    {
+      "id": "CR-2",
+      "project": "Churn risk",
+      "area": "Frontend",
+      "short": "Churn badge",
+      "title": "Account page: churn risk badge (low / medium / high) next to the plan name",
+      "priority": "low",
+      "uses": [],
+      "after": [
+        "CR-1"
+      ],
+      "acceptance": "Badge loads without delaying the rest of the page.",
+      "suggestion": "Fetch the score lazily after the page renders.",
+      "status": "todo"
+    },
+    {
+      "id": "CR-3",
+      "project": "Churn risk",
+      "area": "STG",
+      "short": "Deploy to staging",
+      "title": "Deploy all changes to staging and run smoke tests",
+      "priority": "medium",
+      "uses": [],
+      "after": [
+        "CR-2"
+      ],
+      "acceptance": "Smoke tests pass on staging.",
+      "suggestion": "Deploy behind a feature flag that is off by default.",
+      "status": "todo"
+    },
+    {
+      "id": "CR-4",
+      "project": "Churn risk",
+      "area": "QA",
+      "short": "QA sign-off",
+      "title": "QA on staging: run the test plan and regression suite, then sign off",
+      "priority": "medium",
+      "uses": [],
+      "after": [
+        "CR-3"
+      ],
+      "acceptance": "No open major bugs; QA sign-off recorded.",
+      "suggestion": "Write the test plan from each ticket’s acceptance criteria.",
+      "status": "todo"
+    },
+    {
+      "id": "CR-5",
+      "project": "Churn risk",
+      "area": "Prod",
+      "short": "Release to prod",
+      "title": "Release to production, turn on the feature flag, monitor for 24 hours",
+      "priority": "major",
+      "uses": [],
+      "after": [
+        "CR-4"
+      ],
+      "acceptance": "No error-rate increase in the 24 hours after release.",
+      "suggestion": "Roll out to 10% of accounts first.",
+      "status": "todo"
+    }
+  ],
+  "history": [
+    {
+      "id": "H-01",
+      "name": "Low-balance email alerts",
+      "tags": [
+        "alerts",
+        "notifications",
+        "enterprise"
+      ],
+      "annualRevenue": 150000,
+      "weeks": 5,
+      "outcome": "shipped"
+    },
+    {
+      "id": "H-02",
+      "name": "Admin usage dashboard",
+      "tags": [
+        "usage",
+        "enterprise",
+        "analytics"
+      ],
+      "annualRevenue": 140000,
+      "weeks": 7,
+      "outcome": "shipped"
+    },
+    {
+      "id": "H-03",
+      "name": "API quota warnings",
+      "tags": [
+        "alerts",
+        "usage",
+        "api"
+      ],
+      "annualRevenue": 110000,
+      "weeks": 6,
+      "outcome": "shipped"
+    },
+    {
+      "id": "H-04",
+      "name": "Slack integration for reports",
+      "tags": [
+        "integration",
+        "notifications",
+        "reports"
+      ],
+      "annualRevenue": 60000,
+      "weeks": 4,
+      "outcome": "shipped"
+    },
+    {
+      "id": "H-05",
+      "name": "Custom report branding",
+      "tags": [
+        "branding",
+        "reports",
+        "cosmetic"
+      ],
+      "annualRevenue": 9000,
+      "weeks": 3,
+      "outcome": "shipped"
+    },
+    {
+      "id": "H-06",
+      "name": "Invoice template editor",
+      "tags": [
+        "branding",
+        "invoices",
+        "cosmetic"
+      ],
+      "annualRevenue": 12000,
+      "weeks": 5,
+      "outcome": "shipped"
+    },
+    {
+      "id": "H-07",
+      "name": "Portal dark mode",
+      "tags": [
+        "cosmetic",
+        "ui"
+      ],
+      "annualRevenue": 0,
+      "weeks": 4,
+      "outcome": "shipped"
+    },
+    {
+      "id": "H-08",
+      "name": "Predictive churn scoring",
+      "tags": [
+        "ml",
+        "analytics",
+        "enterprise"
+      ],
+      "annualRevenue": 0,
+      "weeks": 12,
+      "outcome": "cancelled"
+    },
+    {
+      "id": "H-09",
+      "name": "Enterprise SSO",
+      "tags": [
+        "enterprise",
+        "security"
+      ],
+      "annualRevenue": 260000,
+      "weeks": 8,
+      "outcome": "shipped"
+    },
+    {
+      "id": "H-10",
+      "name": "PDF export of dashboards",
+      "tags": [
+        "reports",
+        "export"
+      ],
+      "annualRevenue": 35000,
+      "weeks": 3,
+      "outcome": "shipped"
+    }
+  ]
+}

@@ -28,7 +28,7 @@ Run workflow (version) ─────────────▶ ② your appro
 
 | Stage | Job | What it does |
 | --- | --- | --- |
-| ① CI | `Branch name and version`, `Type check, test and build`, `Docker image builds` | Branch-name and version rules (PRs only), type check, tests, build, Docker image + container health check. After a release merge it re-runs on exactly what landed on `main`. |
+| ① CI | `Branch name and version`, `Type check, test and build`, `Backend lint, migrations and tests`, `Docker image builds` | Branch-name and version rules (PRs only); frontend type check, tests, build; backend lint, migrations and tests against Postgres 16; Docker image + container health check. After a release merge it re-runs on exactly what landed on `main`. |
 | ② Approval | (the `production` environment) | The deploy job pauses until you click **Review deployments → Approve and deploy** in the run. GitHub emails you when it is waiting. |
 | ③ Deploy | `Deploy to production` | Build, upload to S3, refresh CloudFront. |
 | ④ Health | `Production health` | After a deploy: waits until `/health.json` reports the new version. On the schedule: checks production is `ok` and on the latest release; a failure emails you. |
@@ -83,7 +83,7 @@ No AWS keys are stored in GitHub: the workflow signs in with OIDC, and the role 
    | `CLOUDFRONT_DISTRIBUTION_ID` | `CloudFrontDistributionId` |
    | `SITE_URL` | `SiteUrl` |
 
-3. **Settings → Branches → Add branch ruleset** for `main`: require a pull request before merging, require the status checks `Branch name and version`, `Type check, test and build` and `Docker image builds`, and block force pushes.
+3. **Settings → Branches → Add branch ruleset** for `main`: require a pull request before merging, require the status checks `Branch name and version`, `Type check, test and build`, `Backend lint, migrations and tests` and `Docker image builds`, and block force pushes.
 4. **Settings → General → Pull Requests**: turn on **Automatically delete head branches**, so feature branches are removed after merge.
 
 ## Moving to containers later

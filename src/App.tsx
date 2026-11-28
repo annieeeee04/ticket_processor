@@ -1,15 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import {
-  AREA_ORDER,
-  AREA_SHORT,
-  EXISTING_TICKETS,
-  HISTORY,
-  IDEAS,
-  SOURCES,
-  UPSTREAM_ACTIONS,
-  type Source,
-  type Ticket,
-} from './data';
+import type { DataOrigin } from './api';
+import { AREA_ORDER, AREA_SHORT, IDEAS, UPSTREAM_ACTIONS, type RadarData, type Source, type Ticket } from './data';
 import { DecisionCard, type Decision } from './DecisionCard';
 import { evaluateIdea, type Recommendation } from './evaluate';
 import { PRIORITY_COLOR, Radar, type Hit } from './Radar';
@@ -61,28 +52,28 @@ const LEVEL_WORD: Record<Level, string> = {
 const now = () => new Date().toLocaleTimeString('en-US', { hour12: false });
 let seq = 0;
 
-function initialLog(): LogEntry[] {
+function initialLog(sourceCount: number, origin: DataOrigin): LogEntry[] {
   return [
     {
       id: ++seq,
       time: now(),
       actor: 'system',
-      text: `Watcher started. Scanning ${SOURCES.length} tables and services every ${SCAN_SECONDS} seconds.`,
+      text: `Loaded ${origin === 'api' ? 'data from the API' : 'the built-in sample (API offline)'}. Watcher started: scanning ${sourceCount} tables and services every ${SCAN_SECONDS} seconds.`,
     },
   ];
 }
 
-export default function App() {
+export default function App({ initial, origin }: { initial: RadarData; origin: DataOrigin }) {
   const [tab, setTab] = useState<Tab>('console');
   const [ideaId, setIdeaId] = useState<string | null>(null);
   const [confirmed, setConfirmed] = useState<Record<string, boolean[]>>({});
   const [decisions, setDecisions] = useState<Record<string, Decision>>({});
-  const [tickets, setTickets] = useState<Ticket[]>(EXISTING_TICKETS);
-  const [sources, setSources] = useState<Source[]>(SOURCES);
+  const [tickets, setTickets] = useState<Ticket[]>(initial.tickets);
+  const [sources, setSources] = useState<Source[]>(initial.sources);
   const [alerts, setAlerts] = useState<Alert[]>([]);
   const [fixNotes, setFixNotes] = useState<Record<string, string>>({});
   const [applied, setApplied] = useState<Record<string, { at: string; alertId?: number }>>({});
-  const [log, setLog] = useState<LogEntry[]>(initialLog);
+  const [log, setLog] = useState<LogEntry[]>(() => initialLog(initial.sources.length, origin));
   const [selected, setSelected] = useState<string | null>(null);
   const [lastScan, setLastScan] = useState(now());
   const [countdown, setCountdown] = useState(SCAN_SECONDS);
@@ -90,7 +81,7 @@ export default function App() {
   // The watcher runs on a timer and reads the latest state through refs.
   const sourcesRef = useRef(sources);
   const ticketsRef = useRef(tickets);
-  const snapshotRef = useRef<Source[]>(SOURCES);
+  const snapshotRef = useRef<Source[]>(initial.sources);
   const pendingRef = useRef<{ actionId: string; sourceId: string; at: number }[]>([]);
   const countdownRef = useRef(SCAN_SECONDS);
   sourcesRef.current = sources;
@@ -205,12 +196,12 @@ export default function App() {
     setSelected(null);
     setTab('console');
     if (decisions[id]) return;
-    const ev = evaluateIdea(next, HISTORY, sources, confirmed[id] ?? []);
+    const ev = evaluateIdea(next, initial.history, sources, confirmed[id] ?? []);
     addLog(
       { actor: 'you', via: 'radar', text: `Submitted idea: ${next.title}` },
       {
         actor: 'agent',
-        text: `Compared with ${HISTORY.length} past projects (${ev.similar.length} similar). Drafted ${next.tickets.length} tickets from Idea to Prod. Recommendation: ${REC_WORD[ev.recommendation]}.`,
+        text: `Compared with ${initial.history.length} past projects (${ev.similar.length} similar). Drafted ${next.tickets.length} tickets from Idea to Prod. Recommendation: ${REC_WORD[ev.recommendation]}.`,
       },
     );
   }
@@ -265,16 +256,16 @@ export default function App() {
     setIdeaId(null);
     setConfirmed({});
     setDecisions({});
-    setTickets(EXISTING_TICKETS);
-    setSources(SOURCES);
-    sourcesRef.current = SOURCES;
-    snapshotRef.current = SOURCES;
+    setTickets(initial.tickets);
+    setSources(initial.sources);
+    sourcesRef.current = initial.sources;
+    snapshotRef.current = initial.sources;
     pendingRef.current = [];
     setAlerts([]);
     setFixNotes({});
     setApplied({});
     setSelected(null);
-    setLog(initialLog());
+    setLog(initialLog(initial.sources.length, origin));
   }
 
   function select(id: string) {
@@ -290,6 +281,12 @@ export default function App() {
         <div>
           <h1>Ticket Radar</h1>
           <span className="badge">Sample data — all fictional</span>
+          <span
+            className={`origin origin-${origin}`}
+            title={origin === 'api' ? 'Loaded from GET /api/radar' : 'The API is not reachable, so the bundled sample is shown'}
+          >
+            {origin === 'api' ? 'API' : 'Offline sample'}
+          </span>
           <span className="version" title={`Commit ${__APP_COMMIT__}`}>
             v{__APP_VERSION__}
           </span>
@@ -370,6 +367,7 @@ export default function App() {
               {idea && (
                 <DecisionCard
                   idea={idea}
+                  history={initial.history}
                   sources={sources}
                   confirmed={confirmed[idea.id] ?? []}
                   decision={decision}

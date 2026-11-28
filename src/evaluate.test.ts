@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { HISTORY, IDEAS, SOURCES, UPSTREAM_ACTIONS } from './data';
+import { IDEAS, UPSTREAM_ACTIONS } from './data';
+import { HISTORY, SOURCES } from './demoData';
 import { evaluateIdea } from './evaluate';
 
 const usageAlerts = IDEAS.find((i) => i.id === 'usage-alerts')!;

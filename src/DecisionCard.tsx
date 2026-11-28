@@ -1,10 +1,11 @@
-import { AREA_SHORT, HISTORY, type Idea, type Source } from './data';
+import { AREA_SHORT, type HistoricalProject, type Idea, type Source } from './data';
 import { evaluateIdea, formatUsd, MIN_ANNUAL_REVENUE, type Recommendation } from './evaluate';
 
 export type Decision = 'go' | 'validate' | 'pass';
 
 interface Props {
   idea: Idea;
+  history: HistoricalProject[];
   sources: Source[];
   confirmed: boolean[];
   decision?: Decision;
@@ -25,8 +26,8 @@ const DECISION_LABEL: Record<Decision, string> = {
   pass: 'Passed — kept on record',
 };
 
-export function DecisionCard({ idea, sources, confirmed, decision, onToggleAssumption, onDecide }: Props) {
-  const ev = evaluateIdea(idea, HISTORY, sources, confirmed);
+export function DecisionCard({ idea, history, sources, confirmed, decision, onToggleAssumption, onDecide }: Props) {
+  const ev = evaluateIdea(idea, history, sources, confirmed);
   const finished = decision === 'go' || decision === 'pass';
   const ticketCount = idea.tickets.length;
 

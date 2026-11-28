@@ -27,6 +27,8 @@ export default defineConfig({
     __APP_VERSION__: JSON.stringify(version),
     __APP_COMMIT__: JSON.stringify(commit),
   },
-  server: { port: 5173 },
+  // /api goes to the backend from `cd backend && uv run python scripts/dev.py`. Without it
+  // running, the app falls back to the bundled sample (src/api.ts).
+  server: { port: 5173, proxy: { '/api': 'http://127.0.0.1:8000' } },
   test: { include: ['src/**/*.test.ts'] },
 });
