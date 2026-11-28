@@ -62,7 +62,7 @@ These steps need your own accounts, so they are done by hand once.
 
 1. Sign in to the AWS Console and switch the region to **us-east-1**.
 2. Open **CloudFormation → Create stack → With new resources**, upload `infra/cloudformation.yml`, name it `ticket-radar`.
-3. Keep `GitHubRepo` as is. Set `CreateGitHubOIDCProvider` to `false` only if the account already has the GitHub identity provider. Optionally set `AlertEmail` (confirm the email AWS sends).
+3. Keep `GitHubRepo` as is. It is the repository as GitHub's OIDC token names it, `owner@ownerId/name@repoId`; GitHub's subject claim includes the numeric IDs, so plain `owner/name` is rejected. Set `CreateGitHubOIDCProvider` to `false` only if the account already has the GitHub identity provider. Optionally set `AlertEmail` (confirm the email AWS sends).
 4. Create the stack, wait for `CREATE_COMPLETE`, and open the **Outputs** tab.
 
 No AWS keys are stored in GitHub: the workflow signs in with OIDC, and the role only accepts the `production` environment of this repository.
