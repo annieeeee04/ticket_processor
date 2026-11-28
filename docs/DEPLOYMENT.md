@@ -12,24 +12,27 @@
 
 Names are checked by CI: lowercase, and a release branch must match the `version` in `package.json` and must not reuse a version that was already released. Any other name fails CI, so the PR can't be merged.
 
-## What runs
+## The pipeline
 
-| Workflow | Trigger | What it does |
+Everything runs in one workflow, `.github/workflows/pipeline.yml`. Each stage starts only when the one before it succeeded.
+
+```
+feature/x or fix/x ──PR──▶ ① CI                                         (stops here)
+
+release/0.2.0 ──PR merged──▶ ① CI ─▶ ② your approval ─▶ ③ deploy ─▶ ④ health ─▶ ⑤ publish
+
+every 30 minutes ─────────────────────────────────────────────────▶ ④ health
+
+Run workflow (version) ─────────────▶ ② your approval ─▶ ③ deploy ─▶ ④ health   (rollback)
+```
+
+| Stage | Job | What it does |
 | --- | --- | --- |
-| `CI` (`.github/workflows/ci.yml`) | Every PR into `main`, every push to a work branch | Branch-name check, type check, tests, build, Docker image build + container health check |
-| `Deploy release` (`deploy.yml`) | A `release/<x.y.z>` PR is **merged** into `main` | Tests, build, upload to S3, refresh CloudFront, check `/health.json` reports the new version, tag `v<x.y.z>`, create a GitHub Release, publish the Docker image to GitHub Container Registry, delete the release branch |
-| `Deploy release` (manual) | **Run workflow** with a version | Redeploys an earlier release: the rollback button |
-| `Production health` (`health.yml`) | Every 30 minutes | Checks `/health.json` is `ok` and runs the latest release; a failure emails you |
-
-```
-feature/x ──PR──▶ main          (CI only)
-                   │
-release/0.2.0 ─PR──▶ main ──merge──▶ Deploy release ──▶ S3 + CloudFront
-                                          │              ├─ smoke check /health.json
-                                          │              ├─ tag v0.2.0 + GitHub Release
-                                          │              ├─ ghcr.io/…:0.2.0 Docker image
-                                          │              └─ delete release/0.2.0
-```
+| ① CI | `Branch name and version`, `Type check, test and build`, `Docker image builds` | Branch-name and version rules (PRs only), type check, tests, build, Docker image + container health check. After a release merge it re-runs on exactly what landed on `main`. |
+| ② Approval | (the `production` environment) | The deploy job pauses until you click **Review deployments → Approve and deploy** in the run. GitHub emails you when it is waiting. |
+| ③ Deploy | `Deploy to production` | Build, upload to S3, refresh CloudFront. |
+| ④ Health | `Production health` | After a deploy: waits until `/health.json` reports the new version. On the schedule: checks production is `ok` and on the latest release; a failure emails you. |
+| ⑤ Publish | `Tag, release and publish image` | Tags `v<x.y.z>`, creates a GitHub Release, publishes the Docker image to GitHub Container Registry, deletes the release branch. |
 
 ## How to ship a release
 
@@ -43,16 +46,16 @@ release/0.2.0 ─PR──▶ main ──merge──▶ Deploy release ──▶ 
    git push -u origin release/0.2.0
    ```
 3. Open a PR from `release/0.2.0` into `main`. Wait for CI.
-4. Merge it. Watch **Actions → Deploy release**. When it's green, the version is live.
+4. Merge it. Open **Actions → Pipeline** → the run. When CI is green it pauses at **Deploy to production**: click **Review deployments**, tick `production`, **Approve and deploy**. When the run is green, the version is live.
 
 ## Checking health and logs
 
 - **Is it up, and which version?** Open `<SITE_URL>/health.json`. The page header also shows the version.
 - **Deploy history:** GitHub → **Environments → production** lists every deployment, with links to its run.
-- **Deploy logs:** GitHub → **Actions → Deploy release** → the run.
-- **Uptime:** GitHub → **Actions → Production health**. Red means down or running an old version.
+- **Deploy logs:** GitHub → **Actions → Pipeline** → the run.
+- **Uptime:** GitHub → **Actions → Pipeline**, the scheduled runs. Red means down or running an old version.
 - **Errors in production:** AWS Console → CloudWatch → Alarms → the stack's `ServerErrorAlarm`; CloudFront → the distribution → **Monitoring** for requests and error rates.
-- **Roll back:** Actions → Deploy release → **Run workflow**, enter the previous version (e.g. `0.1.0`).
+- **Roll back:** Actions → Pipeline → **Run workflow**, enter the previous version (e.g. `0.1.0`), then approve it.
 
 ## One-time setup
 
@@ -62,14 +65,14 @@ These steps need your own accounts, so they are done by hand once.
 
 1. Sign in to the AWS Console and switch the region to **us-east-1**.
 2. Open **CloudFormation → Create stack → With new resources**, upload `infra/cloudformation.yml`, name it `ticket-radar`.
-3. Keep `GitHubRepo` as is. Set `CreateGitHubOIDCProvider` to `false` only if the account already has the GitHub identity provider. Optionally set `AlertEmail` (confirm the email AWS sends).
+3. Keep `GitHubRepo` as is. It is the repository as GitHub's OIDC token names it, `owner@ownerId/name@repoId`; GitHub's subject claim includes the numeric IDs, so plain `owner/name` is rejected. Set `CreateGitHubOIDCProvider` to `false` only if the account already has the GitHub identity provider. Optionally set `AlertEmail` (confirm the email AWS sends).
 4. Create the stack, wait for `CREATE_COMPLETE`, and open the **Outputs** tab.
 
 No AWS keys are stored in GitHub: the workflow signs in with OIDC, and the role only accepts the `production` environment of this repository.
 
 ### 2. GitHub repository settings
 
-1. **Settings → Environments → New environment** named `production`. Optionally add yourself as a required reviewer to approve each deploy.
+1. **Settings → Environments → New environment** named `production`. Under **Deployment protection rules**, tick **Required reviewers**, add yourself, untick **Prevent self-review**, and **Save protection rules**. This is the approval gate. (Required reviewers need a public repository or a paid GitHub plan.)
 2. **Settings → Secrets and variables → Actions → Variables**, add one per stack output:
 
    | Variable | Stack output |

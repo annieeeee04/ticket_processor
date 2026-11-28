@@ -1,0 +1,300 @@
+# One pipeline from pull request to production.
+#
+#   PR or push to a work branch:   checks ─ test ─ docker                     (CI only)
+#   release/<x.y.z> PR merged:     test ─ docker ─▶ [your approval] ─▶ deploy ─▶ health ─▶ publish
+#   Every 30 minutes:              health                                     (is production up?)
+#   Run workflow with a version:   [your approval] ─▶ deploy ─▶ health          (rollback)
+#
+# Each stage starts only when the one before it succeeded. The approval gate is the
+# `production` environment's required reviewer: the deploy job waits there until you
+# click "Approve and deploy" in the Actions run.
+name: Pipeline
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, closed]
+  push:
+    branches: ['feature/**', 'fix/**', 'release/**']
+  schedule:
+    - cron: '*/30 * * * *'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Released version to redeploy, e.g. 0.2.0 (rollback)'
+        required: true
+
+concurrency:
+  group: pipeline-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'push' || github.event.action == 'synchronize' }}
+
+permissions:
+  contents: read
+
+jobs:
+  # ── 1. CI ────────────────────────────────────────────────────────────────────
+  branch-name:
+    name: Branch name and version
+    if: github.event_name == 'pull_request' && github.event.action != 'closed'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # tags, to catch a version that was already released
+      - name: Check the branch follows the naming rules
+        env:
+          HEAD_REF: ${{ github.head_ref }}
+        run: |
+          set -euo pipefail
+          if [[ "$HEAD_REF" =~ ^release/([0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
+            version="${BASH_REMATCH[1]}"
+            pkg="$(node -p "require('./package.json').version")"
+            if [[ "$pkg" != "$version" ]]; then
+              echo "::error::Branch is release/$version but package.json says $pkg. Set the version in package.json to $version."
+              exit 1
+            fi
+            if git rev-parse -q --verify "refs/tags/v$version" >/dev/null; then
+              echo "::error::v$version has already been released. Pick a new version."
+              exit 1
+            fi
+            echo "Release branch for v$version. Merging this pull request starts the deploy, which waits for your approval." >> "$GITHUB_STEP_SUMMARY"
+          elif [[ "$HEAD_REF" =~ ^(feature|fix)/[a-z0-9._-]+$ ]]; then
+            echo "Work branch. Merging runs CI only; it does not deploy." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "::error::Branch '$HEAD_REF' must be named feature/<name>, fix/<name> or release/<x.y.z> (lowercase, e.g. feature/ci-cd or release/0.2.0)."
+            exit 1
+          fi
+
+  test:
+    name: Type check, test and build
+    if: >-
+      (github.event_name == 'pull_request' && github.event.action != 'closed') ||
+      github.event_name == 'push' ||
+      (github.event.action == 'closed' && github.event.pull_request.merged && startsWith(github.event.pull_request.head.ref, 'release/'))
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # After a merge, test exactly what landed on main.
+          ref: ${{ github.event.pull_request.merged && github.event.pull_request.merge_commit_sha || '' }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+      - name: Check the health file was built
+        run: node -e "const h=require('./dist/health.json'); if(h.status!=='ok') process.exit(1); console.log(h)"
+
+  docker:
+    name: Docker image builds
+    if: >-
+      (github.event_name == 'pull_request' && github.event.action != 'closed') ||
+      github.event_name == 'push' ||
+      (github.event.action == 'closed' && github.event.pull_request.merged && startsWith(github.event.pull_request.head.ref, 'release/'))
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.merged && github.event.pull_request.merge_commit_sha || '' }}
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: false
+          load: true
+          tags: ticket-radar:ci
+          build-args: GITHUB_SHA=${{ github.sha }}
+      - name: Container serves a healthy health.json
+        run: |
+          docker run -d --name radar -p 8080:8080 ticket-radar:ci
+          for i in $(seq 1 10); do
+            if curl -fsS http://localhost:8080/health.json | grep -q '"status": "ok"'; then exit 0; fi
+            sleep 1
+          done
+          docker logs radar
+          exit 1
+
+  # ── 2 + 3. Approval, then deploy ─────────────────────────────────────────────
+  deploy:
+    name: Deploy to production
+    needs: [test, docker]
+    # Release merge: only after CI passed. Rollback (manual run): CI is skipped on purpose.
+    if: >-
+      !cancelled() && (
+        (github.event.action == 'closed' && github.event.pull_request.merged && startsWith(github.event.pull_request.head.ref, 'release/') &&
+          needs.test.result == 'success' && needs.docker.result == 'success') ||
+        github.event_name == 'workflow_dispatch'
+      )
+    runs-on: ubuntu-latest
+    environment:
+      name: production # has you as required reviewer: the job waits for your approval
+      url: ${{ vars.SITE_URL }}
+    concurrency:
+      group: deploy-production
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write # sign in to AWS with OIDC, no stored keys
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      kind: ${{ steps.v.outputs.kind }}
+    env:
+      AWS_REGION: ${{ vars.AWS_REGION }}
+      S3_BUCKET: ${{ vars.S3_BUCKET }}
+      CLOUDFRONT_DISTRIBUTION_ID: ${{ vars.CLOUDFRONT_DISTRIBUTION_ID }}
+      SITE_URL: ${{ vars.SITE_URL }}
+    steps:
+      - name: Work out the version
+        id: v
+        env:
+          EVENT: ${{ github.event_name }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          MERGE_SHA: ${{ github.event.pull_request.merge_commit_sha }}
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          if [[ "$EVENT" == "workflow_dispatch" ]]; then
+            version="$INPUT_VERSION"; ref="v$INPUT_VERSION"; kind=rollback
+          else
+            version="${HEAD_REF#release/}"; ref="$MERGE_SHA"; kind=release
+          fi
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::'$version' is not a version like 1.2.3"; exit 1
+          fi
+          for name in AWS_REGION S3_BUCKET CLOUDFRONT_DISTRIBUTION_ID SITE_URL; do
+            if [[ -z "${!name}" ]]; then
+              echo "::error::Repository variable $name is not set. See docs/DEPLOYMENT.md."; exit 1
+            fi
+          done
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+          echo "kind=$kind" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.v.outputs.ref }}
+
+      - name: Version in package.json matches
+        run: |
+          pkg="$(node -p "require('./package.json').version")"
+          [[ "$pkg" == "${{ steps.v.outputs.version }}" ]] || { echo "::error::package.json says $pkg"; exit 1; }
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Build
+        run: GITHUB_SHA="$(git rev-parse HEAD)" npm run build
+
+      - name: Sign in to AWS
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      - name: Upload to S3
+        run: |
+          set -euo pipefail
+          # Hashed files first, cached for a year. Old ones are kept so open tabs keep working.
+          aws s3 sync dist/assets "s3://$S3_BUCKET/assets" --cache-control "public,max-age=31536000,immutable"
+          # Then index.html and health.json, never cached.
+          aws s3 sync dist "s3://$S3_BUCKET" --exclude "assets/*" --delete --cache-control "no-cache"
+
+      - name: Refresh CloudFront
+        run: |
+          id="$(aws cloudfront create-invalidation --distribution-id "$CLOUDFRONT_DISTRIBUTION_ID" --paths "/" "/index.html" "/health.json" --query Invalidation.Id --output text)"
+          aws cloudfront wait invalidation-completed --distribution-id "$CLOUDFRONT_DISTRIBUTION_ID" --id "$id"
+
+  # ── 4. Health check ──────────────────────────────────────────────────────────
+  health:
+    name: Production health
+    needs: [deploy]
+    # After a deploy: the new version must be live. On the schedule: production must be up
+    # and on the latest release.
+    if: >-
+      !cancelled() && (needs.deploy.result == 'success' || github.event_name == 'schedule')
+    runs-on: ubuntu-latest
+    env:
+      SITE_URL: ${{ vars.SITE_URL }}
+      DEPLOYED: ${{ needs.deploy.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # tags
+      - name: Check health.json
+        run: |
+          set -uo pipefail
+          if [[ -z "$SITE_URL" ]]; then
+            echo "SITE_URL is not set yet; nothing to check." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          if [[ -n "$DEPLOYED" ]]; then
+            want="v$DEPLOYED"; attempts=40   # just deployed: allow ~10 minutes for CloudFront
+          else
+            want="$(git tag --list 'v*' --sort=-v:refname | head -1)"; attempts=1
+          fi
+          for i in $(seq 1 "$attempts"); do
+            body="$(curl -fsS --max-time 10 "$SITE_URL/health.json?t=$(date +%s)" || true)"
+            status="$(echo "$body" | jq -r '.status // empty' 2>/dev/null)"
+            live="v$(echo "$body" | jq -r '.version // empty' 2>/dev/null)"
+            if [[ "$status" == "ok" && ( -z "$want" || "$live" == "$want" ) ]]; then break; fi
+            [[ "$i" -lt "$attempts" ]] && sleep 15
+          done
+          {
+            echo "| Check | Result |"
+            echo "| --- | --- |"
+            echo "| Status | ${status:-unreachable} |"
+            echo "| Live version | $live |"
+            echo "| Expected | ${want:-any} |"
+          } >> "$GITHUB_STEP_SUMMARY"
+          [[ "$status" == "ok" ]] || { echo "::error::$SITE_URL/health.json is not ok"; exit 1; }
+          if [[ -n "$want" && "$live" != "$want" ]]; then
+            echo "::error::Production runs $live, expected $want"; exit 1
+          fi
+
+  # ── 5. Publish ───────────────────────────────────────────────────────────────
+  publish:
+    name: Tag, release and publish image
+    needs: [deploy, health]
+    if: >-
+      !cancelled() && needs.health.result == 'success' && needs.deploy.outputs.kind == 'release'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # tag, release, delete the release branch
+      packages: write # publish the Docker image
+    env:
+      VERSION: ${{ needs.deploy.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.merge_commit_sha }}
+      - name: Tag and create the GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git tag "v$VERSION"
+          git push origin "v$VERSION"
+          gh release create "v$VERSION" --generate-notes --title "v$VERSION"
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Publish the Docker image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          build-args: GITHUB_SHA=${{ github.event.pull_request.merge_commit_sha }}
+          tags: |
+            ghcr.io/${{ github.repository }}:${{ env.VERSION }}
+            ghcr.io/${{ github.repository }}:latest
+      - name: Delete the release branch
+        env:
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+        run: git push origin --delete "$HEAD_REF" || echo "Already deleted."
