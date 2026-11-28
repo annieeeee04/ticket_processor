@@ -290,6 +290,9 @@ export default function App() {
         <div>
           <h1>Ticket Radar</h1>
           <span className="badge">Sample data — all fictional</span>
+          <span className="version" title={`Commit ${__APP_COMMIT__}`}>
+            v{__APP_VERSION__}
+          </span>
         </div>
         <div className="header-actions">
           <span className="watcher" title="The watcher compares every table with its last snapshot">

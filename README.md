@@ -42,6 +42,16 @@ npm run dev
 
 Then open http://localhost:5173.
 
+```bash
+npm test        # unit tests for the watcher and the estimate
+```
+
+## Branches and deployment
+
+Work happens on `feature/<name>` or `fix/<name>` branches and reaches `main` by pull request; CI runs on
+every PR. Merging a `release/<x.y.z>` PR into `main` deploys to AWS S3 + CloudFront. See
+[docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
+
 ## How the estimate works
 
 `src/evaluate.ts` scores each past project by tag overlap (Jaccard) with the idea, keeps shipped

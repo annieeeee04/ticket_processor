@@ -1,0 +1,59 @@
+import { describe, expect, it } from 'vitest';
+import { EXISTING_TICKETS, SOURCES, UPSTREAM_ACTIONS } from './data';
+import { analyzeImpact, diffSources } from './watcher';
+
+const apply = (id: string) => UPSTREAM_ACTIONS.find((a) => a.id === id)!.apply(SOURCES);
+
+function detect(actionId: string) {
+  const next = apply(actionId);
+  const changes = diffSources(SOURCES, next);
+  return changes.map((c) => ({ change: c, impact: analyzeImpact(c, EXISTING_TICKETS, next.find((s) => s.id === c.sourceId)!) }));
+}
+
+describe('diffSources', () => {
+  it('finds nothing when nothing changed', () => {
+    expect(diffSources(SOURCES, SOURCES)).toEqual([]);
+  });
+
+  it('reads one column out and one in at the same position as a rename', () => {
+    const [{ change }] = detect('rename-amount');
+    expect(change).toMatchObject({ kind: 'column_renamed', column: 'amount_usd', newColumn: 'amount' });
+  });
+
+  it('detects a moved table, a dropped column, an added column and stale data', () => {
+    expect(detect('migrate-orders')[0].change.kind).toBe('moved');
+    expect(detect('drop-feature')[0].change).toMatchObject({ kind: 'column_dropped', column: 'feature' });
+    expect(detect('add-region')[0].change).toMatchObject({ kind: 'column_added', column: 'region' });
+    expect(detect('stale-invoices')[0].change.kind).toBe('stale');
+  });
+});
+
+describe('analyzeImpact', () => {
+  it('flags only tickets that read the renamed column, plus everything after them', () => {
+    const [{ impact }] = detect('rename-amount');
+    expect(impact.level).toBe(3);
+    expect(impact.direct).toEqual(['RR-1']); // CR-1 reads orders but not amount_usd
+    expect(impact.downstream).toEqual(['RR-2', 'RR-3', 'RR-4', 'RR-5', 'RR-6']);
+  });
+
+  it('flags every reader of a moved table', () => {
+    const [{ impact }] = detect('migrate-orders');
+    expect(impact.level).toBe(3);
+    expect(impact.direct.sort()).toEqual(['CR-1', 'RR-1']);
+  });
+
+  it('only logs changes nobody reads', () => {
+    for (const id of ['add-region', 'drop-feature', 'stale-invoices']) {
+      const [{ impact }] = detect(id);
+      expect(impact.level).toBe(1);
+      expect(impact.direct).toEqual([]);
+    }
+  });
+
+  it('ignores tickets that are already done', () => {
+    const done = EXISTING_TICKETS.map((t) => (t.id === 'RR-1' ? { ...t, status: 'done' as const } : t));
+    const next = apply('rename-amount');
+    const [change] = diffSources(SOURCES, next);
+    expect(analyzeImpact(change, done, next[0]).direct).toEqual([]);
+  });
+});
