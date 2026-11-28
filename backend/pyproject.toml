@@ -1,0 +1,36 @@
+[project]
+name = "ticket-radar-api"
+version = "0.1.0"
+description = "Ticket Radar backend: FastAPI on AWS Lambda, Postgres via SQLAlchemy"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "alembic>=1.20.1",
+    "fastapi>=0.165.0",
+    "mangum>=0.22.0",
+    "psycopg[binary]>=3.2",
+    "pydantic-settings>=2.16.3",
+    "sqlalchemy>=2.0",
+]
+
+[dependency-groups]
+dev = [
+    "httpx2>=2.16.2",
+    "pgserver>=0.1.4",
+    "pytest>=9.2.0",
+    "ruff>=0.17.6",
+    "uvicorn>=0.55.0",
+]
+
+[tool.uv]
+package = false
+
+[tool.ruff]
+line-length = 110
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+ignore = ["E501"]  # line length is left to `ruff format`
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

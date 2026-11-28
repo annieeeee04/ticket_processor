@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { EXISTING_TICKETS, SOURCES, UPSTREAM_ACTIONS } from './data';
+import { UPSTREAM_ACTIONS } from './data';
+import { EXISTING_TICKETS, SOURCES } from './demoData';
 import { analyzeImpact, diffSources } from './watcher';
 
 const apply = (id: string) => UPSTREAM_ACTIONS.find((a) => a.id === id)!.apply(SOURCES);

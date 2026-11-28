@@ -65,6 +65,41 @@ jobs:
       - name: Check the health file was built
         run: node -e "const h=require('./dist/health.json'); if(h.status!=='ok') process.exit(1); console.log(h)"
 
+  backend:
+    name: Backend lint, migrations and tests
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: radar_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/radar_test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - run: uv sync --locked
+      - run: uv run ruff check .
+      - run: uv run ruff format --check .
+      - name: Tests (run every migration down and up, then the API against seeded data)
+        run: uv run pytest -q
+      - name: Migrations match the table definitions
+        env:
+          DATABASE_URL: ${{ env.TEST_DATABASE_URL }}
+        run: uv run alembic upgrade head && uv run alembic check
+
   docker:
     name: Docker image builds
     runs-on: ubuntu-latest

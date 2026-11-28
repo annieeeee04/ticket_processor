@@ -188,7 +188,7 @@ infra/            cloudformation.yml (hosting) + api.yml (backend)
 
 Each is its own `feature/*` branch and PR; releases ship when a milestone is done.
 
-1. **Data in Postgres.** Schema, migrations, seed with today's fictional data, `/radar` and `/tickets`; the frontend reads from the API instead of `data.ts`.
+1. **Data in Postgres.** Schema, migrations, seed with today's fictional data, `/radar` and `/tickets`; the frontend reads from the API instead of `data.ts`. *(Built on `feature/backend-db`: 7 tables in `backend/app/tables.py` — sources, source_columns, projects, tickets, ticket_dependencies, ticket_reads, past_projects. Past projects keep revenue as one annual figure for now; the per-quarter `project_revenue` table arrives with real revenue data. Ideas and upstream changes stay in the browser until milestones 2–3. The frontend falls back to `seed/demo.json` when the API is unreachable.)*
 2. **Watcher on a schedule.** `watcher` Lambda, alerts in the database, Slack webhook, then Slack buttons.
 3. **Ideas end to end.** Submit, evaluate (stage 1 + today's rules), decide, all stored, with the activity log in `events`.
 4. **Claude drafting.** Draft tickets with structured outputs, validated against `sources`.

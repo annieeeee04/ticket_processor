@@ -16,7 +16,7 @@ Names are checked by CI: lowercase, and a release branch must match the `version
 
 | Workflow | Trigger | What it does |
 | --- | --- | --- |
-| `CI` (`.github/workflows/ci.yml`) | Every PR into `main`, every push to a work branch | Branch-name check, type check, tests, build, Docker image build + container health check |
+| `CI` (`.github/workflows/ci.yml`) | Every PR into `main`, every push to a work branch | Branch-name check; frontend type check, tests, build; backend lint, migrations and tests against Postgres 16; Docker image build + container health check |
 | `Deploy release` (`deploy.yml`) | A `release/<x.y.z>` PR is **merged** into `main` | Tests, build, upload to S3, refresh CloudFront, check `/health.json` reports the new version, tag `v<x.y.z>`, create a GitHub Release, publish the Docker image to GitHub Container Registry, delete the release branch |
 | `Deploy release` (manual) | **Run workflow** with a version | Redeploys an earlier release: the rollback button |
 | `Production health` (`health.yml`) | Every 30 minutes | Checks `/health.json` is `ok` and runs the latest release; a failure emails you |
@@ -80,7 +80,7 @@ No AWS keys are stored in GitHub: the workflow signs in with OIDC, and the role 
    | `CLOUDFRONT_DISTRIBUTION_ID` | `CloudFrontDistributionId` |
    | `SITE_URL` | `SiteUrl` |
 
-3. **Settings → Branches → Add branch ruleset** for `main`: require a pull request before merging, require the status checks `Branch name and version`, `Type check, test and build` and `Docker image builds`, and block force pushes.
+3. **Settings → Branches → Add branch ruleset** for `main`: require a pull request before merging, require the status checks `Branch name and version`, `Type check, test and build`, `Backend lint, migrations and tests` and `Docker image builds`, and block force pushes.
 4. **Settings → General → Pull Requests**: turn on **Automatically delete head branches**, so feature branches are removed after merge.
 
 ## Moving to containers later

@@ -1,0 +1,59 @@
+"""Tests run against a real Postgres.
+
+CI sets TEST_DATABASE_URL to a Postgres service container. Locally, without it, the
+tests start a throwaway Postgres from the pgserver package (no install needed).
+"""
+
+import os
+from collections.abc import Iterator
+
+import pytest
+from alembic import command
+from alembic.config import Config
+from fastapi.testclient import TestClient
+from sqlalchemy import Engine
+
+from app.config import BACKEND_DIR
+from app.db import make_engine
+from app.main import app, engine_dep
+from app.seed import load_seed, seed
+
+
+@pytest.fixture(scope="session")
+def database_url(tmp_path_factory: pytest.TempPathFactory) -> Iterator[str]:
+    url = os.environ.get("TEST_DATABASE_URL")
+    if url:
+        yield url
+        return
+    pgserver = pytest.importorskip("pgserver")
+    server = pgserver.get_server(tmp_path_factory.mktemp("pgdata"), cleanup_mode="stop")
+    yield server.get_uri()
+
+
+def alembic_config(url: str) -> Config:
+    cfg = Config(str(BACKEND_DIR / "alembic.ini"))
+    cfg.set_main_option("script_location", str(BACKEND_DIR / "migrations"))
+    cfg.set_main_option("sqlalchemy.url", url.replace("%", "%%"))
+    cfg.attributes["configure_logger"] = False
+    return cfg
+
+
+@pytest.fixture(scope="session")
+def engine(database_url: str) -> Iterator[Engine]:
+    cfg = alembic_config(database_url)
+    # Down then up proves the migration reverses cleanly, and starts from an empty schema.
+    command.downgrade(cfg, "base")
+    command.upgrade(cfg, "head")
+    eng = make_engine(database_url)
+    with eng.begin() as conn:
+        seed(conn, load_seed(), reset=True)
+    yield eng
+    eng.dispose()
+
+
+@pytest.fixture
+def client(engine: Engine) -> Iterator[TestClient]:
+    app.dependency_overrides[engine_dep] = lambda: engine
+    with TestClient(app) as c:
+        yield c
+    app.dependency_overrides.clear()

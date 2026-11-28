@@ -35,12 +35,27 @@ Agents only give suggestions in v1. They do not change code.
 
 ## Run it
 
+Frontend:
+
 ```bash
 npm install
 npm run dev
 ```
 
-Then open http://localhost:5173.
+Then open http://localhost:5173. On its own it shows the bundled sample (`seed/demo.json`) and the
+header says **Offline sample**.
+
+Backend (optional, in a second terminal; needs [uv](https://docs.astral.sh/uv/)):
+
+```bash
+cd backend
+uv sync
+uv run python scripts/dev.py
+```
+
+This starts a local Postgres (no install: the `pgserver` package), applies migrations, loads the
+demo data and serves the API on port 8000. The frontend's dev server forwards `/api` to it and the
+header switches to **API**. Backend tests: `cd backend && uv run pytest`.
 
 ```bash
 npm test        # unit tests for the watcher and the estimate

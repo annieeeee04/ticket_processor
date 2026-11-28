@@ -1,5 +1,6 @@
-// All data in this file is fictional. It stands in for a company's Jira history,
-// revenue records and data catalog until real sources are connected.
+// Types plus the fictional ideas and upstream changes the demo still drives from the browser.
+// Tables, tickets and past projects live in seed/demo.json: the backend seeds Postgres from
+// it, and the frontend falls back to it when the API is offline (see src/api.ts).
 
 export type Priority = 'major' | 'medium' | 'low';
 export type System = 'Redshift' | 'MongoDB' | 'PostgreSQL' | 'Databricks' | 'Service';
@@ -72,6 +73,13 @@ export interface HistoricalProject {
   outcome: 'shipped' | 'cancelled';
 }
 
+/** What the radar needs to start: served by GET /api/radar, or the bundled seed when the API is offline. */
+export interface RadarData {
+  sources: Source[];
+  tickets: Ticket[];
+  history: HistoricalProject[];
+}
+
 export interface Assumption {
   text: string;
   owner: 'PM' | 'TPM' | 'Dev';
@@ -85,58 +93,6 @@ export interface Idea {
   assumptions: Assumption[];
   tickets: TicketDraft[];
 }
-
-export const SOURCES: Source[] = [
-  {
-    id: 'orders',
-    name: 'public.orders',
-    system: 'Redshift',
-    owner: 'Data Platform team',
-    columns: ['order_id', 'account_id', 'amount_usd', 'status', 'created_at'],
-    lastUpdatedDaysAgo: 0,
-  },
-  {
-    id: 'usage_events',
-    name: 'usage_events',
-    system: 'MongoDB',
-    owner: 'Data Platform team',
-    columns: ['event_id', 'account_id', 'feature', 'quantity', 'ts'],
-    lastUpdatedDaysAgo: 0,
-    migratingTo: 'Databricks',
-  },
-  {
-    id: 'accounts',
-    name: 'accounts',
-    system: 'PostgreSQL',
-    owner: 'Accounts team',
-    columns: ['account_id', 'name', 'plan_id', 'admin_email'],
-    lastUpdatedDaysAgo: 0,
-  },
-  {
-    id: 'invoices',
-    name: 'invoices',
-    system: 'PostgreSQL',
-    owner: 'Billing team',
-    columns: ['invoice_id', 'account_id', 'total_usd', 'issued_at'],
-    lastUpdatedDaysAgo: 0,
-  },
-  {
-    id: 'billing_svc',
-    name: 'billing-service',
-    system: 'Service',
-    owner: 'Billing team',
-    columns: ['POST /invoices/render'],
-    lastUpdatedDaysAgo: 0,
-  },
-  {
-    id: 'notify_svc',
-    name: 'notification-service',
-    system: 'Service',
-    owner: 'Platform team',
-    columns: ['POST /send'],
-    lastUpdatedDaysAgo: 0,
-  },
-];
 
 // Every project follows the same frame: an Idea ticket first, the build work, then STG → QA → Prod.
 
@@ -197,106 +153,6 @@ function releaseTickets(prefix: string, start: number, project: string, buildIds
     },
   ];
 }
-
-const withStatus = (drafts: TicketDraft[], status: (t: TicketDraft) => TicketStatus): Ticket[] =>
-  drafts.map((t) => ({ ...t, status: status(t) }));
-
-const REVENUE = 'Revenue report';
-const CHURN = 'Churn risk';
-
-// Two projects already in flight.
-export const EXISTING_TICKETS: Ticket[] = [
-  ...withStatus(
-    [
-      ideaTicket('RR-0', REVENUE, 'Monthly revenue report for Finance'),
-      {
-        id: 'RR-1',
-        project: REVENUE,
-        area: 'Data pipeline',
-        short: 'Monthly revenue job',
-        title: 'Nightly job: sum orders into monthly revenue per account (revenue_monthly table)',
-        priority: 'major',
-        uses: [{ source: 'orders', columns: ['account_id', 'amount_usd', 'created_at'] }],
-        after: ['RR-0'],
-        acceptance: 'Monthly totals match the finance close within 0.5%.',
-        suggestion: 'Read public.orders incrementally by created_at; upsert into revenue_monthly.',
-      },
-      {
-        id: 'RR-2',
-        project: REVENUE,
-        area: 'Backend',
-        short: 'Revenue API',
-        title: 'API: GET /reports/revenue?month= returns revenue per account with account names',
-        priority: 'major',
-        uses: [{ source: 'accounts', columns: ['account_id', 'name'] }],
-        after: ['RR-1'],
-        acceptance: 'Responds in under 500 ms for a full month.',
-        suggestion: 'Join revenue_monthly with accounts on account_id; cache per month.',
-      },
-      {
-        id: 'RR-3',
-        project: REVENUE,
-        area: 'Frontend',
-        short: 'Revenue report page',
-        title: 'Revenue report page: month picker, table by account, CSV download',
-        priority: 'medium',
-        uses: [],
-        after: ['RR-2'],
-        acceptance: 'CSV opens in Excel with correct currency formatting.',
-        suggestion: 'Reuse the existing table component; stream the CSV from the API.',
-      },
-      ...releaseTickets('RR', 4, REVENUE, ['RR-3']),
-    ],
-    (t) => (t.id === 'RR-0' ? 'done' : t.id === 'RR-1' ? 'in_progress' : 'todo'),
-  ),
-  ...withStatus(
-    [
-      ideaTicket('CR-0', CHURN, 'Show churn risk on the account page'),
-      {
-        id: 'CR-1',
-        project: CHURN,
-        area: 'Backend',
-        short: 'Churn score API',
-        title: 'API: GET /accounts/:id/churn-risk scores the last 90 days of orders and usage',
-        priority: 'medium',
-        uses: [
-          { source: 'orders', columns: ['account_id', 'status', 'created_at'] },
-          { source: 'usage_events', columns: ['account_id', 'quantity', 'ts'] },
-        ],
-        after: ['CR-0'],
-        acceptance: 'Score is between 0 and 100 and documented in the API spec.',
-        suggestion: 'Compute the score on request; cache it for 24 hours per account.',
-      },
-      {
-        id: 'CR-2',
-        project: CHURN,
-        area: 'Frontend',
-        short: 'Churn badge',
-        title: 'Account page: churn risk badge (low / medium / high) next to the plan name',
-        priority: 'low',
-        uses: [],
-        after: ['CR-1'],
-        acceptance: 'Badge loads without delaying the rest of the page.',
-        suggestion: 'Fetch the score lazily after the page renders.',
-      },
-      ...releaseTickets('CR', 3, CHURN, ['CR-2']),
-    ],
-    (t) => (t.id === 'CR-0' ? 'done' : t.id === 'CR-1' ? 'in_progress' : 'todo'),
-  ),
-];
-
-export const HISTORY: HistoricalProject[] = [
-  { id: 'H-01', name: 'Low-balance email alerts', tags: ['alerts', 'notifications', 'enterprise'], annualRevenue: 150_000, weeks: 5, outcome: 'shipped' },
-  { id: 'H-02', name: 'Admin usage dashboard', tags: ['usage', 'enterprise', 'analytics'], annualRevenue: 140_000, weeks: 7, outcome: 'shipped' },
-  { id: 'H-03', name: 'API quota warnings', tags: ['alerts', 'usage', 'api'], annualRevenue: 110_000, weeks: 6, outcome: 'shipped' },
-  { id: 'H-04', name: 'Slack integration for reports', tags: ['integration', 'notifications', 'reports'], annualRevenue: 60_000, weeks: 4, outcome: 'shipped' },
-  { id: 'H-05', name: 'Custom report branding', tags: ['branding', 'reports', 'cosmetic'], annualRevenue: 9_000, weeks: 3, outcome: 'shipped' },
-  { id: 'H-06', name: 'Invoice template editor', tags: ['branding', 'invoices', 'cosmetic'], annualRevenue: 12_000, weeks: 5, outcome: 'shipped' },
-  { id: 'H-07', name: 'Portal dark mode', tags: ['cosmetic', 'ui'], annualRevenue: 0, weeks: 4, outcome: 'shipped' },
-  { id: 'H-08', name: 'Predictive churn scoring', tags: ['ml', 'analytics', 'enterprise'], annualRevenue: 0, weeks: 12, outcome: 'cancelled' },
-  { id: 'H-09', name: 'Enterprise SSO', tags: ['enterprise', 'security'], annualRevenue: 260_000, weeks: 8, outcome: 'shipped' },
-  { id: 'H-10', name: 'PDF export of dashboards', tags: ['reports', 'export'], annualRevenue: 35_000, weeks: 3, outcome: 'shipped' },
-];
 
 const USAGE = 'Usage alerts';
 const THEMES = 'Invoice themes';
