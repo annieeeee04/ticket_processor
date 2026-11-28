@@ -7,8 +7,11 @@ Description: >-
 Parameters:
   GitHubRepo:
     Type: String
-    Default: annieeeee04/ticket_processor
-    Description: owner/name of the repository allowed to deploy
+    Default: annieeeee04@148919342/ticket_processor@1475334015
+    Description: >-
+      Repository allowed to deploy, as it appears in GitHub's OIDC subject claim:
+      owner@ownerId/name@repoId (GitHub includes the numeric IDs). Print the claims
+      from a workflow to find them for another repository.
   CreateGitHubOIDCProvider:
     Type: String
     AllowedValues: ['true', 'false']
