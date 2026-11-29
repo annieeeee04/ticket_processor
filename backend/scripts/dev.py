@@ -17,6 +17,9 @@ sys.path.insert(0, str(BACKEND))
 
 
 def main() -> None:
+    # Locally the demo's write endpoints (upstream changes, scan now, approve/hold, reset)
+    # are on. They stay off anywhere DEMO_WRITES isn't set.
+    os.environ.setdefault("DEMO_WRITES", "true")
     if not os.environ.get("DATABASE_URL"):
         import pgserver
 

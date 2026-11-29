@@ -1,0 +1,37 @@
+[
+  {
+    "id": "migrate-orders",
+    "team": "Data Platform team",
+    "label": "Move orders to Databricks",
+    "description": "public.orders becomes sales.orders in Databricks. The Redshift copy stops updating.",
+    "op": { "type": "move", "source": "orders", "name": "sales.orders", "system": "Databricks" }
+  },
+  {
+    "id": "rename-amount",
+    "team": "Data Platform team",
+    "label": "Rename orders.amount_usd to amount",
+    "description": "A naming cleanup. Any query that reads amount_usd will fail.",
+    "op": { "type": "rename_column", "source": "orders", "from": "amount_usd", "to": "amount" }
+  },
+  {
+    "id": "drop-feature",
+    "team": "Data Platform team",
+    "label": "Drop usage_events.feature",
+    "description": "Removed as part of the MongoDB to Databricks migration.",
+    "op": { "type": "drop_column", "source": "usage_events", "column": "feature" }
+  },
+  {
+    "id": "add-region",
+    "team": "Accounts team",
+    "label": "Add accounts.region",
+    "description": "A new column. Nothing reads it yet, so it should only be logged.",
+    "op": { "type": "add_column", "source": "accounts", "column": "region" }
+  },
+  {
+    "id": "stale-invoices",
+    "team": "Billing team",
+    "label": "invoices stops updating",
+    "description": "A broken sync job. No schema change, but the data goes stale.",
+    "op": { "type": "stop_updates", "source": "invoices", "days": 3 }
+  }
+]

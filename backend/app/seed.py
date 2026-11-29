@@ -15,6 +15,7 @@ from typing import Any
 
 from sqlalchemy import Connection, func, insert, select, text
 
+from app.alerting import take_snapshot
 from app.config import REPO_ROOT
 from app.db import get_engine
 from app.tables import (
@@ -28,7 +29,10 @@ from app.tables import (
 )
 
 SEED_FILE = REPO_ROOT / "seed" / "demo.json"
-SEEDED_TABLES = "ticket_reads, ticket_dependencies, tickets, projects, source_columns, sources, past_projects"
+SEEDED_TABLES = (
+    "alerts, catalog_snapshots, sim_actions, "
+    "ticket_reads, ticket_dependencies, tickets, projects, source_columns, sources, past_projects"
+)
 
 
 class SeedRefused(Exception):
@@ -112,6 +116,9 @@ def seed(conn: Connection, data: dict[str, Any], reset: bool = False) -> dict[st
                 outcome=p["outcome"],
             )
         )
+
+    # The watcher's baseline: its first scan compares against this catalog.
+    take_snapshot(conn)
 
     return {
         "sources": len(data["sources"]),
