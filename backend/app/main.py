@@ -1,16 +1,28 @@
+import json
+import time
 from collections.abc import Iterator
 from typing import Annotated
+from urllib.parse import parse_qs
 
-from fastapi import APIRouter, Depends, FastAPI, HTTPException
+from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 from mangum import Mangum
 from sqlalchemy import Connection, Engine, text
 from sqlalchemy.exc import SQLAlchemyError
 
-from app import queries
+from app import alerting, jobs, queries, slack
 from app.config import settings
 from app.db import get_engine
-from app.schemas import HealthOut, RadarOut, TicketOut
+from app.schemas import (
+    AlertOut,
+    HealthOut,
+    RadarOut,
+    ResolveIn,
+    ScanOut,
+    TicketOut,
+    UpstreamActionOut,
+)
+from app.seed import load_seed, seed
 
 app = FastAPI(
     title="Ticket Radar API",
@@ -74,6 +86,115 @@ def get_ticket(ticket_id: str, conn: Conn):
     if not found:
         raise HTTPException(status_code=404, detail=f"No ticket {ticket_id}")
     return found[0]
+
+
+# ── Watcher and alerts ──────────────────────────────────────────────────────────
+
+
+def demo_writes_enabled() -> None:
+    if not settings.demo_writes:
+        raise HTTPException(status_code=403, detail="Write endpoints are turned off (DEMO_WRITES).")
+
+
+DemoWrites = Depends(demo_writes_enabled)
+
+
+@api.get("/alerts", response_model=list[AlertOut], response_model_exclude_none=True)
+def get_alerts(conn: Conn):
+    """Newest first."""
+    return alerting.list_alerts(conn)
+
+
+@api.post("/alerts/{alert_id}/resolve", response_model=AlertOut, dependencies=[DemoWrites])
+def resolve_alert(alert_id: int, body: ResolveIn, engine: Annotated[Engine, Depends(engine_dep)]):
+    try:
+        with engine.begin() as conn:
+            return alerting.resolve(conn, alert_id, body.action, via="radar", by="radar")
+    except LookupError as err:
+        raise HTTPException(status_code=404, detail=str(err)) from err
+    except alerting.AlertConflict as err:
+        raise HTTPException(status_code=409, detail=str(err)) from err
+
+
+@api.post(
+    "/watcher/scan", response_model=ScanOut, response_model_exclude_none=True, dependencies=[DemoWrites]
+)
+def scan_now(engine: Annotated[Engine, Depends(engine_dep)]):
+    """Run the same scan the schedule runs. The radar calls this while it is open."""
+    return jobs.run_scan(engine)
+
+
+# ── Demo: the simulated upstream team ───────────────────────────────────────────
+
+
+@api.get("/sim/upstream", response_model=list[UpstreamActionOut], response_model_exclude_none=True)
+def get_upstream_actions(conn: Conn):
+    return alerting.list_upstream_actions(conn)
+
+
+@api.post(
+    "/sim/upstream/{action_id}",
+    response_model=list[UpstreamActionOut],
+    response_model_exclude_none=True,
+    dependencies=[DemoWrites],
+)
+def make_upstream_change(action_id: str, engine: Annotated[Engine, Depends(engine_dep)]):
+    """Change the catalog as another team would. The watcher is not told."""
+    try:
+        with engine.begin() as conn:
+            alerting.apply_upstream_action(conn, action_id)
+    except alerting.UnknownAction as err:
+        raise HTTPException(status_code=404, detail=f"No upstream action {err}") from err
+    except alerting.AlertConflict as err:
+        raise HTTPException(status_code=409, detail=str(err)) from err
+    with engine.connect() as conn:
+        return alerting.list_upstream_actions(conn)
+
+
+@api.post("/sim/reset", status_code=204, dependencies=[DemoWrites])
+def reset_demo(engine: Annotated[Engine, Depends(engine_dep)]):
+    with engine.begin() as conn:
+        seed(conn, load_seed(), reset=True)
+
+
+# ── Slack ───────────────────────────────────────────────────────────────────────
+
+
+@api.post("/slack/actions")
+async def slack_action(request: Request, engine: Annotated[Engine, Depends(engine_dep)]):
+    """Approve / Hold clicks from Slack. Verified by Slack's signature, not by DEMO_WRITES."""
+    if not settings.slack_signing_secret:
+        raise HTTPException(status_code=503, detail="Slack is not configured.")
+    body = await request.body()
+    if not slack.signature_ok(
+        settings.slack_signing_secret,
+        request.headers.get("X-Slack-Request-Timestamp", ""),
+        body,
+        request.headers.get("X-Slack-Signature", ""),
+        time.time(),
+    ):
+        raise HTTPException(status_code=401, detail="Bad Slack signature.")
+
+    payload = json.loads(parse_qs(body.decode())["payload"][0])
+    clicked = payload["actions"][0]
+    action = {"alert_approve": "approve", "alert_hold": "hold"}.get(clicked.get("action_id"))
+    if action is None:
+        return JSONResponse({})  # e.g. the "Open radar" link button
+    user = payload.get("user", {})
+    by = user.get("username") or user.get("name") or user.get("id") or "slack"
+    try:
+        with engine.begin() as conn:
+            alert = alerting.resolve(conn, int(clicked["value"]), action, via="slack", by=by)
+        outcome = (
+            f"✅ Approved by {by}: {alert.change['summary']}. Suggestions updated on {', '.join(alert.direct)}."
+            if action == "approve"
+            else f"⏸ Held by {by}: {alert.change['summary']}. Stays open; nothing is approved by default."
+        )
+    except (LookupError, alerting.AlertConflict) as err:
+        outcome = f"Nothing changed: {err}"
+    if payload.get("response_url"):
+        slack.reply(payload["response_url"], outcome)
+    return JSONResponse({})
 
 
 app.include_router(api)

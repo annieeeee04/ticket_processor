@@ -1,0 +1,109 @@
+[
+  {
+    "action": "migrate-orders",
+    "changes": [
+      {
+        "change": {
+          "sourceId": "orders",
+          "kind": "moved",
+          "from": "Redshift public.orders",
+          "to": "Databricks sales.orders",
+          "summary": "public.orders moved to Databricks as sales.orders; the Redshift copy stopped updating"
+        },
+        "direct": [
+          "RR-1",
+          "CR-1"
+        ],
+        "downstream": [
+          "RR-2",
+          "CR-2",
+          "RR-3",
+          "CR-3",
+          "RR-4",
+          "CR-4",
+          "RR-5",
+          "CR-5",
+          "RR-6"
+        ],
+        "level": 3,
+        "fix": "Switch reads to sales.orders in Databricks. Before switching, compare 30 days of row counts and totals between the old and new tables."
+      }
+    ]
+  },
+  {
+    "action": "rename-amount",
+    "changes": [
+      {
+        "change": {
+          "sourceId": "orders",
+          "kind": "column_renamed",
+          "column": "amount_usd",
+          "newColumn": "amount",
+          "summary": "public.orders.amount_usd was renamed to amount"
+        },
+        "direct": [
+          "RR-1"
+        ],
+        "downstream": [
+          "RR-2",
+          "RR-3",
+          "RR-4",
+          "RR-5",
+          "RR-6"
+        ],
+        "level": 3,
+        "fix": "Replace amount_usd with amount in every query that reads public.orders, then rerun the ticket's acceptance check."
+      }
+    ]
+  },
+  {
+    "action": "drop-feature",
+    "changes": [
+      {
+        "change": {
+          "sourceId": "usage_events",
+          "kind": "column_dropped",
+          "column": "feature",
+          "summary": "usage_events.feature was dropped"
+        },
+        "direct": [],
+        "downstream": [],
+        "level": 1,
+        "fix": "Ask the Data Platform team what replaces feature. Until then, these tickets cannot be built as written."
+      }
+    ]
+  },
+  {
+    "action": "add-region",
+    "changes": [
+      {
+        "change": {
+          "sourceId": "accounts",
+          "kind": "column_added",
+          "column": "region",
+          "summary": "accounts.region was added"
+        },
+        "direct": [],
+        "downstream": [],
+        "level": 1,
+        "fix": "No action needed. Logged for reference."
+      }
+    ]
+  },
+  {
+    "action": "stale-invoices",
+    "changes": [
+      {
+        "change": {
+          "sourceId": "invoices",
+          "kind": "stale",
+          "summary": "invoices has not updated in 3 days"
+        },
+        "direct": [],
+        "downstream": [],
+        "level": 1,
+        "fix": "Ask the Billing team when invoices will update again, and add a freshness check that fails the job when data is older than 1 day."
+      }
+    ]
+  }
+]

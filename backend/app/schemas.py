@@ -1,5 +1,6 @@
 """Response shapes. Field names are camelCase on the wire to match the frontend types in src/data.ts."""
 
+from datetime import datetime
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict
@@ -59,3 +60,36 @@ class HealthOut(Out):
     version: str
     commit: str
     database: Literal["ok", "unreachable"]
+
+
+class AlertOut(Out):
+    id: int
+    change: dict  # same shape as the frontend's Change type
+    level: int
+    direct: list[str]
+    downstream: list[str]
+    fix: str
+    status: Literal["open", "held", "approved", "logged"]
+    detected_at: datetime
+    latency_sec: int | None = None
+    resolved_by: str | None = None
+    resolved_via: Literal["radar", "slack"] | None = None
+
+
+class ScanOut(Out):
+    scanned_at: datetime
+    alerts: list[AlertOut]  # only the ones this scan created
+    sources: list[SourceOut]  # the catalog as the watcher sees it now
+
+
+class UpstreamActionOut(Out):
+    id: str
+    team: str
+    label: str
+    description: str
+    applied_at: datetime | None = None
+    alert_id: int | None = None  # the first alert the watcher raised for it, once found
+
+
+class ResolveIn(Out):
+    action: Literal["approve", "hold"]

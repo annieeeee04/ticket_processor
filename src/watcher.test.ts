@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { UPSTREAM_ACTIONS } from './data';
+import { applyUpstream, UPSTREAM_ACTIONS } from './data';
 import { EXISTING_TICKETS, SOURCES } from './demoData';
 import { analyzeImpact, diffSources } from './watcher';
 
-const apply = (id: string) => UPSTREAM_ACTIONS.find((a) => a.id === id)!.apply(SOURCES);
+const apply = (id: string) => applyUpstream(UPSTREAM_ACTIONS.find((a) => a.id === id)!.op, SOURCES);
 
 function detect(actionId: string) {
   const next = apply(actionId);

@@ -1,3 +1,5 @@
+import upstreamSeed from '../seed/upstream.json';
+
 // Types plus the fictional ideas and upstream changes the demo still drives from the browser.
 // Tables, tickets and past projects live in seed/demo.json: the backend seeds Postgres from
 // it, and the frontend falls back to it when the API is offline (see src/api.ts).
@@ -308,52 +310,42 @@ export const IDEAS: Idea[] = [
   },
 ];
 
-/** Changes other teams make without telling you. The watcher has to find them on its own. */
+/**
+ * Changes other teams make without telling you; the watcher has to find them on its own.
+ * Defined as data in seed/upstream.json so the backend applies exactly the same changes.
+ */
+export type UpstreamOp =
+  | { type: 'move'; source: string; name: string; system: System }
+  | { type: 'rename_column'; source: string; from: string; to: string }
+  | { type: 'drop_column'; source: string; column: string }
+  | { type: 'add_column'; source: string; column: string }
+  | { type: 'stop_updates'; source: string; days: number };
+
 export interface UpstreamAction {
   id: string;
   team: string;
   label: string;
   description: string;
-  apply: (sources: Source[]) => Source[];
+  op: UpstreamOp;
 }
 
-const edit = (id: string, f: (s: Source) => Source) => (sources: Source[]) =>
-  sources.map((s) => (s.id === id ? f(s) : s));
+export const UPSTREAM_ACTIONS = upstreamSeed as UpstreamAction[];
 
-export const UPSTREAM_ACTIONS: UpstreamAction[] = [
-  {
-    id: 'migrate-orders',
-    team: 'Data Platform team',
-    label: 'Move orders to Databricks',
-    description: 'public.orders becomes sales.orders in Databricks. The Redshift copy stops updating.',
-    apply: edit('orders', (s) => ({ ...s, name: 'sales.orders', system: 'Databricks' })),
-  },
-  {
-    id: 'rename-amount',
-    team: 'Data Platform team',
-    label: 'Rename orders.amount_usd to amount',
-    description: 'A naming cleanup. Any query that reads amount_usd will fail.',
-    apply: edit('orders', (s) => ({ ...s, columns: s.columns.map((c) => (c === 'amount_usd' ? 'amount' : c)) })),
-  },
-  {
-    id: 'drop-feature',
-    team: 'Data Platform team',
-    label: 'Drop usage_events.feature',
-    description: 'Removed as part of the MongoDB to Databricks migration.',
-    apply: edit('usage_events', (s) => ({ ...s, columns: s.columns.filter((c) => c !== 'feature') })),
-  },
-  {
-    id: 'add-region',
-    team: 'Accounts team',
-    label: 'Add accounts.region',
-    description: 'A new column. Nothing reads it yet, so it should only be logged.',
-    apply: edit('accounts', (s) => ({ ...s, columns: [...s.columns, 'region'] })),
-  },
-  {
-    id: 'stale-invoices',
-    team: 'Billing team',
-    label: 'invoices stops updating',
-    description: 'A broken sync job. No schema change, but the data goes stale.',
-    apply: edit('invoices', (s) => ({ ...s, lastUpdatedDaysAgo: 3 })),
-  },
-];
+/** Returns the catalog after the change; the source list is otherwise untouched. */
+export function applyUpstream(op: UpstreamOp, sources: Source[]): Source[] {
+  return sources.map((s) => {
+    if (s.id !== op.source) return s;
+    switch (op.type) {
+      case 'move':
+        return { ...s, name: op.name, system: op.system };
+      case 'rename_column':
+        return { ...s, columns: s.columns.map((c) => (c === op.from ? op.to : c)) };
+      case 'drop_column':
+        return { ...s, columns: s.columns.filter((c) => c !== op.column) };
+      case 'add_column':
+        return { ...s, columns: [...s.columns, op.column] };
+      case 'stop_updates':
+        return { ...s, lastUpdatedDaysAgo: op.days };
+    }
+  });
+}
