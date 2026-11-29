@@ -1,6 +1,7 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { ApiError, server, type DataOrigin, type ServerAlert, type ServerUpstreamAction } from './api';
 import { applyUpstream, AREA_ORDER, AREA_SHORT, IDEAS, UPSTREAM_ACTIONS, type RadarData, type Source, type Ticket } from './data';
+import { ResizeHandle, useSplit } from './ResizeHandle';
 import { DecisionCard, type Decision } from './DecisionCard';
 import { evaluateIdea, type Recommendation } from './evaluate';
 import { PRIORITY_COLOR, Radar, type Hit } from './Radar';
@@ -96,6 +97,8 @@ export default function App({ initial, origin }: { initial: RadarData; origin: D
   const [applied, setApplied] = useState<Record<string, { at: string; alertId?: number }>>({});
   const [log, setLog] = useState<LogEntry[]>(() => initialLog(initial.sources.length, origin));
   const [selected, setSelected] = useState<string | null>(null);
+  const [splitPct, setSplitPct] = useSplit();
+  const mainRef = useRef<HTMLElement>(null);
   const [lastScan, setLastScan] = useState(now());
   const [countdown, setCountdown] = useState(SCAN_SECONDS);
 
@@ -423,7 +426,7 @@ export default function App({ initial, origin }: { initial: RadarData; origin: D
         </div>
       </header>
 
-      <main>
+      <main ref={mainRef} style={{ '--split': `${splitPct}%` } as CSSProperties}>
         <section className="radar-panel">
           <Radar
             tickets={shownTickets}
@@ -454,6 +457,8 @@ export default function App({ initial, origin }: { initial: RadarData; origin: D
             <span>→ must finish first</span>
           </div>
         </section>
+
+        <ResizeHandle containerRef={mainRef} pct={splitPct} onChange={setSplitPct} />
 
         <section className="side">
           <nav className="tabs">
