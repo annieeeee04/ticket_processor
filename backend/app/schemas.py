@@ -139,6 +139,7 @@ class IdeaOut(Out):
     origin: Literal["seed", "radar"]
     decision: Literal["go", "validate", "pass"] | None = None  # the latest one
     evaluation: EvaluationOut | None = None  # the latest one
+    drafted_model: str | None = None  # set when Claude drafted the tickets
 
 
 class NewIdeaIn(Out):
@@ -169,3 +170,13 @@ class EventOut(Out):
     text: str
     subject_type: str | None = None
     subject_id: str | None = None
+
+
+# ── Milestone 4: Claude ─────────────────────────────────────────────────────────
+
+
+class BudgetOut(Out):
+    configured: bool  # an API key is set
+    model: str
+    spent_usd: float  # this calendar month (UTC)
+    cap_usd: float

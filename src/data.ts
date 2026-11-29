@@ -95,6 +95,8 @@ export interface Idea {
   tags: string[];
   assumptions: Assumption[];
   tickets: TicketDraft[];
+  /** Set when Claude drafted the build tickets (backend only); otherwise they come from the template. */
+  draftedModel?: string;
 }
 
 /** Ideas to try, each with its drafted tickets from Idea to Prod (seed/ideas.json, shared with the backend). */

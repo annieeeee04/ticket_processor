@@ -3,6 +3,7 @@
 Milestone 1: tables, tickets, dependencies and past projects.
 Milestone 2: catalog snapshots, alerts and the simulated upstream changes.
 Milestone 3: ideas, assumptions, evaluations, decisions and the activity log.
+Milestone 4: Claude usage, metered against a monthly budget.
 Alembic migrations in backend/migrations are generated from this metadata (docs/BACKEND.md).
 """
 
@@ -16,6 +17,7 @@ from sqlalchemy import (
     Identity,
     Integer,
     MetaData,
+    Numeric,
     Table,
     Text,
     UniqueConstraint,
@@ -213,6 +215,8 @@ ideas = Table(
     Column("drafts", JSONB, nullable=False),  # TicketDraft[] in the frontend's shape
     Column("origin", Text, nullable=False),
     Column("sort_order", Integer, nullable=False),
+    Column("drafted_model", Text),  # set when Claude drafted the tickets (milestone 4)
+    Column("drafted_at", DateTime(timezone=True)),
     _created(),
     CheckConstraint(_in("origin", IDEA_ORIGINS), name="origin"),
 )
@@ -282,4 +286,23 @@ events = Table(
     Column("subject_id", Text),
     CheckConstraint(_in("actor", ACTORS), name="actor"),
     CheckConstraint(f"via IS NULL OR {_in('via', VIAS)}", name="via"),
+)
+
+
+# ── Milestone 4: Claude ─────────────────────────────────────────────────────────
+
+# One row per Claude API call, so spend is visible and capped (CLAUDE_MONTHLY_BUDGET_USD).
+# Never reset with the demo data (otherwise Reset would also reset the budget), which is
+# also why idea_id is plain text rather than a foreign key.
+llm_usage = Table(
+    "llm_usage",
+    metadata,
+    Column("id", Integer, Identity(), primary_key=True),
+    Column("at", DateTime(timezone=True), nullable=False, server_default=func.now(), index=True),
+    Column("purpose", Text, nullable=False),  # e.g. draft_tickets
+    Column("idea_id", Text),
+    Column("model", Text, nullable=False),  # the model that answered (a fallback may differ)
+    Column("input_tokens", Integer, nullable=False),
+    Column("output_tokens", Integer, nullable=False),
+    Column("cost_usd", Numeric(10, 5), nullable=False),
 )

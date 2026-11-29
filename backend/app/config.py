@@ -24,5 +24,10 @@ class Settings(BaseSettings):
     slack_webhook_url: str = ""  # incoming webhook; empty = don't post to Slack
     slack_signing_secret: str = ""  # verifies Approve/Hold button clicks from Slack
 
+    # Claude drafts tickets for ideas (milestone 4). Without a key the feature is off.
+    anthropic_api_key: str = ""
+    draft_model: str = "claude-opus-5-5"  # claude-haiku-5-5 is about 40x cheaper
+    claude_monthly_budget_usd: float = 5.0  # calls stop once this month's spend reaches it
+
 
 settings = Settings()

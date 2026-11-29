@@ -127,6 +127,7 @@ def list_ideas(conn: Connection, idea_id: str | None = None) -> list[IdeaOut]:
                 origin=row.origin,
                 decision=dec,
                 evaluation=_evaluation_out(ev) if ev else None,
+                drafted_model=row.drafted_model,
             )
         )
     return out

@@ -1,3 +1,5 @@
+import { useState } from 'react';
+import type { ClaudeBudget } from './api';
 import { AREA_SHORT, type HistoricalProject, type Idea, type Source } from './data';
 import { evaluateIdea, formatUsd, MIN_ANNUAL_REVENUE, type Recommendation } from './evaluate';
 
@@ -11,6 +13,51 @@ interface Props {
   decision?: Decision;
   onToggleAssumption: (index: number) => void;
   onDecide: (decision: Decision, recommendation: Recommendation) => void;
+  /** Only with the backend: Claude drafts the build tickets. */
+  claude?: { budget: ClaudeBudget; onDraft: () => Promise<void> };
+}
+
+/** "Drafted by …" and the button to (re)draft with Claude, with this month's spend. */
+function ClaudeDraft({ idea, budget, onDraft, locked }: { idea: Idea; budget: ClaudeBudget; onDraft: () => Promise<void>; locked: boolean }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const overBudget = budget.spentUsd >= budget.capUsd;
+  const disabledWhy = !budget.configured
+    ? 'Claude is not set up on this server (ANTHROPIC_API_KEY).'
+    : overBudget
+      ? 'This month’s Claude budget is used up.'
+      : locked
+        ? 'The decision is final; the tickets can no longer change.'
+        : null;
+
+  function run() {
+    setBusy(true);
+    setError(null);
+    onDraft()
+      .catch((err) => setError(err instanceof Error ? err.message : String(err)))
+      .finally(() => setBusy(false));
+  }
+
+  return (
+    <div className="claude-draft">
+      <span className="muted">
+        {idea.draftedModel ? (
+          <>
+            Build tickets drafted by <strong>Claude</strong> ({idea.draftedModel}), checked against the catalog.
+          </>
+        ) : (
+          'Build tickets come from the team workflow template.'
+        )}
+      </span>
+      <button onClick={run} disabled={busy || !!disabledWhy} title={disabledWhy ?? `Uses ${budget.model}`}>
+        {busy ? 'Claude is drafting…' : idea.draftedModel ? 'Redraft with Claude' : 'Draft tickets with Claude'}
+      </button>
+      <span className="fineprint">
+        {disabledWhy ?? `Claude spend this month: $${budget.spentUsd.toFixed(2)} of $${budget.capUsd.toFixed(2)}`}
+      </span>
+      {error && <span className="draft-error">{error}</span>}
+    </div>
+  );
 }
 
 const REC_LABEL: Record<Recommendation, string> = {
@@ -26,7 +73,7 @@ const DECISION_LABEL: Record<Decision, string> = {
   pass: 'Passed — kept on record',
 };
 
-export function DecisionCard({ idea, history, sources, confirmed, decision, onToggleAssumption, onDecide }: Props) {
+export function DecisionCard({ idea, history, sources, confirmed, decision, onToggleAssumption, onDecide, claude }: Props) {
   const ev = evaluateIdea(idea, history, sources, confirmed);
   const finished = decision === 'go' || decision === 'pass';
   const ticketCount = idea.tickets.length;
@@ -96,7 +143,9 @@ export function DecisionCard({ idea, history, sources, confirmed, decision, onTo
         </>
       )}
 
-      <details>
+      {claude && <ClaudeDraft key={idea.id} idea={idea} budget={claude.budget} onDraft={claude.onDraft} locked={finished} />}
+
+      <details open={!!idea.draftedModel || undefined}>
         <summary>Planned tickets ({ticketCount})</summary>
         <table className="evidence">
           <thead>

@@ -10,12 +10,13 @@ from mangum import Mangum
 from sqlalchemy import Connection, Engine, text
 from sqlalchemy.exc import SQLAlchemyError
 
-from app import alerting, events, ideas, jobs, queries, slack
+from app import alerting, drafting, events, ideas, jobs, queries, slack
 from app.config import settings
 from app.db import get_engine
 from app.schemas import (
     AlertOut,
     AssumptionIn,
+    BudgetOut,
     DecisionIn,
     DecisionOut,
     EvaluationOut,
@@ -199,6 +200,36 @@ def decide_idea(idea_id: str, body: DecisionIn, engine: Annotated[Engine, Depend
     with engine.begin() as conn:
         idea, published = _idea_errors(lambda: ideas.decide(conn, idea_id, body.decision))
         return DecisionOut(idea=idea, published=published)
+
+
+@api.post(
+    "/ideas/{idea_id}/draft",
+    response_model=IdeaOut,
+    response_model_exclude_none=True,
+    dependencies=[DemoWrites],
+)
+def draft_idea(idea_id: str, engine: Annotated[Engine, Depends(engine_dep)]):
+    """Claude drafts the build tickets; the plan is validated against the catalog before saving."""
+    try:
+        return drafting.draft_idea(engine, idea_id)
+    except LookupError as err:
+        raise HTTPException(status_code=404, detail=str(err)) from err
+    except ideas.IdeaConflict as err:
+        raise HTTPException(status_code=409, detail=str(err)) from err
+    except drafting.NotConfigured as err:
+        raise HTTPException(status_code=503, detail=str(err)) from err
+    except drafting.BudgetExceeded as err:
+        raise HTTPException(status_code=429, detail=str(err)) from err
+    except drafting.DraftInvalid as err:
+        raise HTTPException(status_code=422, detail=str(err)) from err
+    except drafting.DraftError as err:
+        raise HTTPException(status_code=502, detail=str(err)) from err
+
+
+@api.get("/claude/budget", response_model=BudgetOut)
+def claude_budget(conn: Conn):
+    """Whether drafting is on, which model, and this month's spend against the cap."""
+    return BudgetOut(**drafting.budget(conn))
 
 
 @api.get("/events", response_model=list[EventOut], response_model_exclude_none=True)
