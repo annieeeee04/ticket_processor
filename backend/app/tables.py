@@ -2,12 +2,13 @@
 
 Milestone 1: tables, tickets, dependencies and past projects.
 Milestone 2: catalog snapshots, alerts and the simulated upstream changes.
-Alembic migrations in backend/migrations are generated from this metadata. Ideas,
-evaluations and the activity log arrive in later milestones (docs/BACKEND.md).
+Milestone 3: ideas, assumptions, evaluations, decisions and the activity log.
+Alembic migrations in backend/migrations are generated from this metadata (docs/BACKEND.md).
 """
 
 from sqlalchemy import (
     ARRAY,
+    Boolean,
     CheckConstraint,
     Column,
     DateTime,
@@ -17,6 +18,7 @@ from sqlalchemy import (
     MetaData,
     Table,
     Text,
+    UniqueConstraint,
     func,
 )
 from sqlalchemy.dialects.postgresql import JSONB
@@ -186,4 +188,98 @@ sim_actions = Table(
     Column("action_id", Text, primary_key=True),
     Column("source_id", Text, ForeignKey("sources.id", ondelete="CASCADE"), nullable=False),
     Column("applied_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+)
+
+
+# ── Milestone 3: ideas, decisions and the activity log ──────────────────────────
+
+OWNER_ROLES = ("PM", "TPM", "Dev")
+FEASIBILITY = ("High", "Medium", "Low")
+RECOMMENDATIONS = ("go", "validate", "pass", "insufficient")
+DECISIONS = ("go", "validate", "pass")
+ACTORS = ("system", "agent", "you", "upstream")
+IDEA_ORIGINS = ("seed", "radar")
+
+# An idea and the tickets drafted for it (Idea → build → STG → QA → Prod). Drafts are a
+# proposal: they become rows in `tickets` only when someone decides Go.
+ideas = Table(
+    "ideas",
+    metadata,
+    Column("id", Text, primary_key=True),
+    Column("title", Text, nullable=False),
+    Column("pitch", Text, nullable=False),
+    Column("tags", ARRAY(Text), nullable=False),
+    Column("project", Text, nullable=False),  # project name its tickets get when published
+    Column("drafts", JSONB, nullable=False),  # TicketDraft[] in the frontend's shape
+    Column("origin", Text, nullable=False),
+    Column("sort_order", Integer, nullable=False),
+    _created(),
+    CheckConstraint(_in("origin", IDEA_ORIGINS), name="origin"),
+)
+
+assumptions = Table(
+    "assumptions",
+    metadata,
+    Column("id", Integer, Identity(), primary_key=True),
+    Column("idea_id", Text, ForeignKey("ideas.id", ondelete="CASCADE"), nullable=False),
+    Column("position", Integer, nullable=False),
+    Column("text", Text, nullable=False),
+    Column("owner_role", Text, nullable=False),
+    Column("confirmed_at", DateTime(timezone=True)),
+    Column("confirmed_by", Text),
+    CheckConstraint(_in("owner_role", OWNER_ROLES), name="owner_role"),
+    UniqueConstraint("idea_id", "position"),
+)
+
+# Every evaluation is kept, with the rules version that produced it, so an estimate made
+# months ago can still be explained.
+evaluations = Table(
+    "evaluations",
+    metadata,
+    Column("id", Integer, Identity(), primary_key=True),
+    Column("idea_id", Text, ForeignKey("ideas.id", ondelete="CASCADE"), nullable=False, index=True),
+    Column("model_version", Text, nullable=False),
+    Column("revenue_low", Integer),
+    Column("revenue_high", Integer),
+    Column("weeks", Integer),
+    Column("feasibility", Text, nullable=False),
+    Column("recommendation", Text, nullable=False),
+    Column("reason", Text, nullable=False),
+    Column("risks", ARRAY(Text), nullable=False),
+    Column("similar", JSONB, nullable=False),  # [{project, score}] the estimate came from
+    Column("confirmed", ARRAY(Boolean), nullable=False),  # assumption state it was made with
+    _created(),
+    CheckConstraint(_in("feasibility", FEASIBILITY), name="feasibility"),
+    CheckConstraint(_in("recommendation", RECOMMENDATIONS), name="recommendation"),
+)
+
+decisions = Table(
+    "decisions",
+    metadata,
+    Column("id", Integer, Identity(), primary_key=True),
+    Column("idea_id", Text, ForeignKey("ideas.id", ondelete="CASCADE"), nullable=False, index=True),
+    Column("decision", Text, nullable=False),
+    Column("recommendation", Text, nullable=False),  # what the evaluation said at the time
+    Column("evaluation_id", Integer, ForeignKey("evaluations.id", ondelete="SET NULL")),
+    Column("decided_by", Text, nullable=False),
+    Column("decided_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+    CheckConstraint(_in("decision", DECISIONS), name="decision"),
+    CheckConstraint(_in("recommendation", RECOMMENDATIONS), name="recommendation"),
+)
+
+# The activity log. Append-only: a trigger (migration 0003) rejects UPDATE and DELETE, so
+# nobody, the app included, can rewrite history. Reset (TRUNCATE) is the demo's only way out.
+events = Table(
+    "events",
+    metadata,
+    Column("id", Integer, Identity(), primary_key=True),
+    Column("at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+    Column("actor", Text, nullable=False),
+    Column("via", Text),
+    Column("kind", Text, nullable=False),  # e.g. idea.submitted, alert.detected
+    Column("text", Text, nullable=False),
+    Column("subject_type", Text),
+    Column("subject_id", Text),
+    CheckConstraint(_in("actor", ACTORS), name="actor"),
+    CheckConstraint(f"via IS NULL OR {_in('via', VIAS)}", name="via"),
 )

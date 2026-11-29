@@ -10,7 +10,7 @@ import logging
 
 from sqlalchemy import Engine, func, select
 
-from app import alerting, queries, slack
+from app import alerting, events, queries, slack
 from app.db import get_engine
 from app.schemas import ScanOut
 
@@ -24,7 +24,19 @@ def run_scan(engine: Engine) -> ScanOut:
         scanned_at = conn.execute(select(func.now())).scalar_one()
         catalog = queries.fetch_sources(conn)
     # After commit: Slack only hears about alerts that were really stored.
-    slack.notify(created)
+    sent = slack.notify(created)
+    if sent:
+        with engine.begin() as conn:
+            for a in created:
+                if a.level == 3:
+                    text = "Sent an approval request to the ticket owners."
+                elif a.level == 2:
+                    text = "Posted a heads-up to Slack."
+                else:
+                    continue
+                events.log(
+                    conn, "system", "slack.sent", text, via="slack", subject_type="alert", subject_id=a.id
+                )
     return ScanOut(scanned_at=scanned_at, alerts=created, sources=catalog)
 
 

@@ -15,9 +15,11 @@ from typing import Any
 
 from sqlalchemy import Connection, func, insert, select, text
 
+from app import events
 from app.alerting import take_snapshot
 from app.config import REPO_ROOT
 from app.db import get_engine
+from app.ideas import seed_ideas
 from app.tables import (
     past_projects,
     projects,
@@ -30,6 +32,7 @@ from app.tables import (
 
 SEED_FILE = REPO_ROOT / "seed" / "demo.json"
 SEEDED_TABLES = (
+    "events, decisions, evaluations, assumptions, ideas, "
     "alerts, catalog_snapshots, sim_actions, "
     "ticket_reads, ticket_dependencies, tickets, projects, source_columns, sources, past_projects"
 )
@@ -119,11 +122,20 @@ def seed(conn: Connection, data: dict[str, Any], reset: bool = False) -> dict[st
 
     # The watcher's baseline: its first scan compares against this catalog.
     take_snapshot(conn)
+    idea_count = seed_ideas(conn)
+    events.log(
+        conn,
+        "system",
+        "demo.loaded",
+        f"Demo data loaded: {len(data['sources'])} tables and services, {len(data['tickets'])} tickets, "
+        f"{idea_count} ideas. The watcher scans every table against its last snapshot.",
+    )
 
     return {
         "sources": len(data["sources"]),
         "tickets": len(data["tickets"]),
         "past_projects": len(data["history"]),
+        "ideas": idea_count,
     }
 
 

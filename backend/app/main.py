@@ -10,12 +10,19 @@ from mangum import Mangum
 from sqlalchemy import Connection, Engine, text
 from sqlalchemy.exc import SQLAlchemyError
 
-from app import alerting, jobs, queries, slack
+from app import alerting, events, ideas, jobs, queries, slack
 from app.config import settings
 from app.db import get_engine
 from app.schemas import (
     AlertOut,
+    AssumptionIn,
+    DecisionIn,
+    DecisionOut,
+    EvaluationOut,
+    EventOut,
     HealthOut,
+    IdeaOut,
+    NewIdeaIn,
     RadarOut,
     ResolveIn,
     ScanOut,
@@ -122,6 +129,82 @@ def resolve_alert(alert_id: int, body: ResolveIn, engine: Annotated[Engine, Depe
 def scan_now(engine: Annotated[Engine, Depends(engine_dep)]):
     """Run the same scan the schedule runs. The radar calls this while it is open."""
     return jobs.run_scan(engine)
+
+
+# ── Ideas and the activity log ──────────────────────────────────────────────────
+
+
+def _idea_errors(fn):
+    """Map the ideas module's errors to HTTP statuses."""
+    try:
+        return fn()
+    except LookupError as err:
+        raise HTTPException(status_code=404, detail=str(err)) from err
+    except ideas.IdeaConflict as err:
+        raise HTTPException(status_code=409, detail=str(err)) from err
+    except ValueError as err:
+        raise HTTPException(status_code=422, detail=str(err)) from err
+
+
+@api.get("/ideas", response_model=list[IdeaOut], response_model_exclude_none=True)
+def list_ideas(conn: Conn):
+    return ideas.list_ideas(conn)
+
+
+@api.post(
+    "/ideas",
+    response_model=IdeaOut,
+    response_model_exclude_none=True,
+    status_code=201,
+    dependencies=[DemoWrites],
+)
+def submit_idea(body: NewIdeaIn, engine: Annotated[Engine, Depends(engine_dep)]):
+    with engine.begin() as conn:
+        return _idea_errors(lambda: ideas.create_idea(conn, body.title, body.pitch, body.tags))
+
+
+@api.post(
+    "/ideas/{idea_id}/evaluate",
+    response_model=EvaluationOut,
+    response_model_exclude_none=True,
+    dependencies=[DemoWrites],
+)
+def evaluate_idea(idea_id: str, engine: Annotated[Engine, Depends(engine_dep)]):
+    """Score the idea now and store the evaluation (and its rules version)."""
+    with engine.begin() as conn:
+        return _idea_errors(lambda: ideas.evaluate(conn, idea_id))
+
+
+@api.put(
+    "/ideas/{idea_id}/assumptions/{position}",
+    response_model=IdeaOut,
+    response_model_exclude_none=True,
+    dependencies=[DemoWrites],
+)
+def set_assumption(
+    idea_id: str, position: int, body: AssumptionIn, engine: Annotated[Engine, Depends(engine_dep)]
+):
+    with engine.begin() as conn:
+        return _idea_errors(lambda: ideas.set_assumption(conn, idea_id, position, body.confirmed))
+
+
+@api.post(
+    "/ideas/{idea_id}/decision",
+    response_model=DecisionOut,
+    response_model_exclude_none=True,
+    dependencies=[DemoWrites],
+)
+def decide_idea(idea_id: str, body: DecisionIn, engine: Annotated[Engine, Depends(engine_dep)]):
+    """Go publishes the drafted tickets; Go and Pass are final, Validate first is not."""
+    with engine.begin() as conn:
+        idea, published = _idea_errors(lambda: ideas.decide(conn, idea_id, body.decision))
+        return DecisionOut(idea=idea, published=published)
+
+
+@api.get("/events", response_model=list[EventOut], response_model_exclude_none=True)
+def list_events(conn: Conn, limit: int = 200):
+    """The activity log, newest first."""
+    return events.list_events(conn, min(max(limit, 1), 500))
 
 
 # ── Demo: the simulated upstream team ───────────────────────────────────────────

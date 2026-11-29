@@ -1,0 +1,120 @@
+"""Estimate an idea's revenue range, effort and feasibility from similar past projects.
+
+A port of src/evaluate.ts (the rules the decision card uses today). Both are tested against
+seed/evaluate-cases.json, so the card in the browser and the evaluation the server stores
+always agree. Data uses the camelCase dict shapes of the API and seed files.
+
+Stage 1 of docs/BACKEND.md (text-embedding similarity) will replace the tag overlap here.
+"""
+
+import math
+from typing import Any
+
+MODEL_VERSION = "rules-v1"  # stored with each evaluation, so an estimate can be explained later
+MIN_ANNUAL_REVENUE = 50_000  # ideas whose best case earns less per year are recommended to pass
+SIMILARITY_THRESHOLD = 0.25
+LEVELS = ("High", "Medium", "Low")
+
+
+def js_round(x: float) -> int:
+    """JavaScript's Math.round (halves round up). Python's round() rounds halves to even."""
+    return math.floor(x + 0.5)
+
+
+def jaccard(a: list[str], b: list[str]) -> float:
+    shared = sum(1 for t in a if t in set(b))
+    return shared / len(set(a) | set(b))
+
+
+def format_usd(n: int) -> str:
+    if n == 0:
+        return "$0"
+    return f"${js_round(n / 1000)}k" if n >= 1000 else f"${n}"
+
+
+def evaluate_idea(
+    idea: dict[str, Any], history: list[dict[str, Any]], sources: list[dict[str, Any]], confirmed: list[bool]
+) -> dict[str, Any]:
+    scored = sorted(
+        (
+            {"project": p, "score": jaccard(idea["tags"], p["tags"])}
+            for p in history
+            if jaccard(idea["tags"], p["tags"]) >= SIMILARITY_THRESHOLD
+        ),
+        key=lambda s: -s["score"],  # sorted() is stable, like Array.prototype.sort
+    )
+    shipped = [s for s in scored if s["project"]["outcome"] == "shipped"][:3]
+    cancelled = [s for s in scored if s["project"]["outcome"] == "cancelled"]
+
+    risks: list[str] = []
+    drop = 0
+    uses = [u for t in idea["tickets"] for u in t["uses"]]
+    for src in sources:
+        mine = [u for u in uses if u["source"] == src["id"]]
+        if not mine:
+            continue
+        if src.get("migratingTo"):
+            risks.append(f"{src['name']} is being migrated from {src['system']} to {src['migratingTo']}")
+            drop = max(drop, 1)
+        # Columns the plan reads that no longer exist (an upstream team removed or renamed them).
+        read = list(dict.fromkeys(c for u in mine for c in u["columns"]))
+        missing = [c for c in read if c not in src["columns"]]
+        if missing:
+            risks.append(
+                f"{src['name']} no longer has {', '.join(missing)}; "
+                f"the plan reads {'them' if len(missing) > 1 else 'it'}"
+            )
+            drop = 2
+    if cancelled:
+        risks.append(
+            f"Similar project cancelled before: {', '.join(c['project']['name'] for c in cancelled)}"
+        )
+        drop = min(drop + 1, 2)
+    feasibility = LEVELS[min(drop, 2)]
+
+    if len(shipped) < 2:
+        return {
+            "similar": shipped,
+            "revenue": None,
+            "weeks": None,
+            "feasibility": feasibility,
+            "risks": risks,
+            "recommendation": "insufficient",
+            "reason": "Fewer than 2 similar shipped projects. The PM needs to add customer demand data "
+            "before an estimate is useful.",
+        }
+
+    revenues = [s["project"]["annualRevenue"] for s in shipped]
+    revenue = {"low": min(revenues), "high": max(revenues)}
+    weeks = js_round(sum(s["project"]["weeks"] for s in shipped) / len(shipped))
+    unconfirmed = [a for i, a in enumerate(idea["assumptions"]) if not (i < len(confirmed) and confirmed[i])]
+
+    if revenue["high"] < MIN_ANNUAL_REVENUE:
+        recommendation = "pass"
+        reason = (
+            f"Similar projects earned {format_usd(revenue['low'])}–{format_usd(revenue['high'])} a year, "
+            f"below the {format_usd(MIN_ANNUAL_REVENUE)} bar for about {weeks} engineering weeks."
+        )
+    elif feasibility == "Low":
+        recommendation = "validate"
+        reason = "Revenue looks worth it, but technical risk is high. Resolve the risks first."
+    elif unconfirmed:
+        n = len(unconfirmed)
+        recommendation = "validate"
+        reason = (
+            f"Revenue looks worth it. {n} assumption{'s' if n > 1 else ''} "
+            f"still need{'' if n > 1 else 's'} an owner to confirm."
+        )
+    else:
+        recommendation = "go"
+        reason = "Revenue clears the bar and all assumptions are confirmed."
+
+    return {
+        "similar": shipped,
+        "revenue": revenue,
+        "weeks": weeks,
+        "feasibility": feasibility,
+        "risks": risks,
+        "recommendation": recommendation,
+        "reason": reason,
+    }
