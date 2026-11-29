@@ -1,7 +1,9 @@
-"""Database schema for milestone 1: tables, tickets, dependencies and past projects.
+"""Database schema.
 
+Milestone 1: tables, tickets, dependencies and past projects.
+Milestone 2: catalog snapshots, alerts and the simulated upstream changes.
 Alembic migrations in backend/migrations are generated from this metadata. Ideas,
-evaluations, alerts and the activity log arrive in later milestones (docs/BACKEND.md).
+evaluations and the activity log arrive in later milestones (docs/BACKEND.md).
 """
 
 from sqlalchemy import (
@@ -17,6 +19,7 @@ from sqlalchemy import (
     Text,
     func,
 )
+from sqlalchemy.dialects.postgresql import JSONB
 
 AREAS = ("Idea", "Frontend", "Backend", "Database", "Data platform", "Data pipeline", "STG", "QA", "Prod")
 SYSTEMS = ("Redshift", "MongoDB", "PostgreSQL", "Databricks", "Service")
@@ -52,6 +55,9 @@ sources = Table(
     Column("owner_team", Text, nullable=False),
     Column("migrating_to", Text),  # an announced migration, if any
     Column("last_updated_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+    # When this row's schema or location last changed (demo: set by the simulated upstream
+    # team), so an alert can say how long the change went unnoticed.
+    Column("changed_at", DateTime(timezone=True)),
     Column("sort_order", Integer, nullable=False),
     _created(),
     CheckConstraint(_in("system", SYSTEMS), name="system"),
@@ -130,4 +136,54 @@ past_projects = Table(
     _created(),
     CheckConstraint(_in("outcome", OUTCOMES), name="outcome"),
     CheckConstraint("annual_revenue_usd >= 0 AND weeks > 0", name="positive"),
+)
+
+
+# ── Milestone 2: the watcher ────────────────────────────────────────────────────
+
+CHANGE_KINDS = ("moved", "column_renamed", "column_dropped", "column_added", "stale")
+ALERT_STATUSES = ("open", "held", "approved", "logged")
+VIAS = ("radar", "slack")
+
+# What the watcher saw last time, as the same JSON the API serves for sources. Each scan
+# compares the live catalog with the newest snapshot and stores a new one only on change.
+catalog_snapshots = Table(
+    "catalog_snapshots",
+    metadata,
+    Column("id", Integer, Identity(), primary_key=True),
+    Column("taken_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+    Column("catalog", JSONB, nullable=False),
+)
+
+# One row per detected change. Level 1 rows are only logged; levels 2 and 3 wait for a person.
+alerts = Table(
+    "alerts",
+    metadata,
+    Column("id", Integer, Identity(), primary_key=True),
+    Column("source_id", Text, ForeignKey("sources.id", ondelete="CASCADE"), nullable=False, index=True),
+    Column("kind", Text, nullable=False),
+    Column("change", JSONB, nullable=False),  # the watcher's change record, as served to the frontend
+    Column("level", Integer, nullable=False),
+    Column("status", Text, nullable=False),
+    Column("direct", ARRAY(Text), nullable=False),  # tickets that read the changed data
+    Column("downstream", ARRAY(Text), nullable=False),  # tickets that come after them
+    Column("fix", Text, nullable=False),
+    Column("detected_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+    Column("latency_sec", Integer),  # time from the change to its detection, when known
+    Column("resolved_at", DateTime(timezone=True)),
+    Column("resolved_by", Text),
+    Column("resolved_via", Text),
+    CheckConstraint(_in("kind", CHANGE_KINDS), name="kind"),
+    CheckConstraint("level BETWEEN 1 AND 3", name="level"),
+    CheckConstraint(_in("status", ALERT_STATUSES), name="status"),
+    CheckConstraint(f"resolved_via IS NULL OR {_in('resolved_via', VIAS)}", name="resolved_via"),
+)
+
+# Demo only: which simulated upstream changes (seed/upstream.json) have been made.
+sim_actions = Table(
+    "sim_actions",
+    metadata,
+    Column("action_id", Text, primary_key=True),
+    Column("source_id", Text, ForeignKey("sources.id", ondelete="CASCADE"), nullable=False),
+    Column("applied_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
 )

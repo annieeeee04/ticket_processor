@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { IDEAS, UPSTREAM_ACTIONS } from './data';
+import { applyUpstream, IDEAS, UPSTREAM_ACTIONS } from './data';
 import { HISTORY, SOURCES } from './demoData';
 import { evaluateIdea } from './evaluate';
 
@@ -26,7 +26,7 @@ describe('evaluateIdea', () => {
   });
 
   it('drops feasibility to Low when a column the plan reads disappears', () => {
-    const dropped = UPSTREAM_ACTIONS.find((a) => a.id === 'drop-feature')!.apply(SOURCES);
+    const dropped = applyUpstream(UPSTREAM_ACTIONS.find((a) => a.id === 'drop-feature')!.op, SOURCES);
     const ev = evaluateIdea(usageAlerts, HISTORY, dropped, [true, true]);
     expect(ev.feasibility).toBe('Low');
     expect(ev.recommendation).toBe('validate');

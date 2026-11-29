@@ -55,7 +55,10 @@ uv run python scripts/dev.py
 
 This starts a local Postgres (no install: the `pgserver` package), applies migrations, loads the
 demo data and serves the API on port 8000. The frontend's dev server forwards `/api` to it and the
-header switches to **API**. Backend tests: `cd backend && uv run pytest`.
+header switches to **API**. The watcher then runs on the server: upstream changes, alerts and
+approvals are stored in Postgres and survive a reload. Run one scan by hand with
+`uv run python -m app.jobs`. Backend tests: `cd backend && uv run pytest`. Slack setup is in
+[docs/BACKEND.md](docs/BACKEND.md#connecting-slack-optional-about-10-minutes).
 
 ```bash
 npm test        # unit tests for the watcher and the estimate

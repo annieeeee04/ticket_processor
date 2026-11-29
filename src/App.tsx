@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import type { DataOrigin } from './api';
-import { AREA_ORDER, AREA_SHORT, IDEAS, UPSTREAM_ACTIONS, type RadarData, type Source, type Ticket } from './data';
+import { ApiError, server, type DataOrigin, type ServerAlert, type ServerUpstreamAction } from './api';
+import { applyUpstream, AREA_ORDER, AREA_SHORT, IDEAS, UPSTREAM_ACTIONS, type RadarData, type Source, type Ticket } from './data';
 import { DecisionCard, type Decision } from './DecisionCard';
 import { evaluateIdea, type Recommendation } from './evaluate';
 import { PRIORITY_COLOR, Radar, type Hit } from './Radar';
@@ -50,7 +50,28 @@ const LEVEL_WORD: Record<Level, string> = {
 };
 
 const now = () => new Date().toLocaleTimeString('en-US', { hour12: false });
+const timeOf = (iso: string) => new Date(iso).toLocaleTimeString('en-US', { hour12: false });
 let seq = 0;
+
+function fromServer(a: ServerAlert): Alert {
+  return {
+    id: a.id,
+    change: a.change,
+    level: a.level,
+    direct: a.direct,
+    downstream: a.downstream,
+    fix: a.fix,
+    status: a.status,
+    detectedAt: timeOf(a.detectedAt),
+    latencySec: a.latencySec ?? null,
+  };
+}
+
+function appliedFromServer(list: ServerUpstreamAction[]): Record<string, { at: string; alertId?: number }> {
+  const out: Record<string, { at: string; alertId?: number }> = {};
+  for (const a of list) if (a.appliedAt) out[a.id] = { at: timeOf(a.appliedAt), alertId: a.alertId };
+  return out;
+}
 
 function initialLog(sourceCount: number, origin: DataOrigin): LogEntry[] {
   return [
@@ -111,7 +132,78 @@ export default function App({ initial, origin }: { initial: RadarData; origin: D
   }
 
   // ---- The watcher -------------------------------------------------------
+  // With the API, the backend owns the watcher (src/api.ts `server`): this page asks it to
+  // scan every few seconds while open, and a schedule scans when nobody is looking. With the
+  // offline sample, the same logic (src/watcher.ts) runs here in the browser.
+  const serverMode = origin === 'api';
+  const [serverReadOnly, setServerReadOnly] = useState(false);
+  const scanInFlight = useRef(false);
+
+  function announce(created: Alert[]) {
+    for (const a of created) {
+      addLog({ actor: 'system', text: `Scan found a change nobody announced: ${a.change.summary}.` });
+      if (a.level === 1) {
+        addLog({ actor: 'agent', text: a.direct.length ? 'Level 1: logged only.' : 'Level 1: no ticket reads it. Logged only.' });
+      } else {
+        addLog(
+          {
+            actor: 'agent',
+            text: `Level ${a.level}: ${a.direct.join(', ')} read it directly${a.downstream.length ? `; ${a.downstream.join(', ')} come after them` : ''}.`,
+          },
+          a.level === 3
+            ? { actor: 'system', via: 'slack', text: 'Sent an approval request to the ticket owners.' }
+            : { actor: 'system', via: 'slack', text: 'Posted a heads-up to Slack.' },
+        );
+      }
+    }
+    setAlerts((prev) => [...[...created].reverse(), ...prev]);
+    if (created.some((a) => a.level > 1)) setTab('alerts');
+  }
+
+  function serverFailed(what: string, err: unknown) {
+    if (err instanceof ApiError && err.status === 403) {
+      setServerReadOnly(true);
+      addLog({ actor: 'system', text: 'This server has demo changes turned off. The watcher still runs on its schedule.' });
+      return;
+    }
+    addLog({ actor: 'system', text: `${what} failed: ${err instanceof Error ? err.message : String(err)}` });
+  }
+
+  function scanOnServer() {
+    if (scanInFlight.current || serverReadOnly) return;
+    scanInFlight.current = true;
+    server
+      .scan()
+      .then((res) => {
+        setLastScan(timeOf(res.scannedAt));
+        setSources(res.sources);
+        if (res.alerts.length) {
+          announce(res.alerts.map(fromServer));
+          return server.upstreamActions().then((list) => setApplied(appliedFromServer(list)));
+        }
+      })
+      .catch((err) => serverFailed('Scan', err))
+      .finally(() => {
+        scanInFlight.current = false;
+      });
+  }
+
+  // Coming back to the page: alerts and simulated changes are stored on the server.
+  useEffect(() => {
+    if (!serverMode) return;
+    Promise.all([server.alerts(), server.upstreamActions()])
+      .then(([stored, actions]) => {
+        setAlerts(stored.map(fromServer));
+        setApplied(appliedFromServer(actions));
+        const notes: Record<string, string> = {};
+        for (const a of stored) if (a.status === 'approved') for (const id of a.direct) notes[id] ??= a.fix;
+        setFixNotes(notes);
+      })
+      .catch((err) => serverFailed('Loading alerts', err));
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
   function scan() {
+    if (serverMode) return scanOnServer();
     setLastScan(now());
     const prev = snapshotRef.current;
     const next = sourcesRef.current;
@@ -137,30 +229,14 @@ export default function App({ initial, origin }: { initial: RadarData; origin: D
       };
       created.push(alert);
       for (const p of pending) appliedUpdates[p.actionId] = alert.id;
-
-      addLog({ actor: 'system', text: `Scan found a change nobody announced: ${change.summary}.` });
-      if (impact.level === 1) {
-        addLog({ actor: 'agent', text: impact.direct.length ? 'Level 1: logged only.' : 'Level 1: no ticket reads it. Logged only.' });
-      } else {
-        addLog(
-          {
-            actor: 'agent',
-            text: `Level ${impact.level}: ${impact.direct.join(', ')} read it directly${impact.downstream.length ? `; ${impact.downstream.join(', ')} come after them` : ''}.`,
-          },
-          impact.level === 3
-            ? { actor: 'system', via: 'slack', text: 'Sent an approval request to the ticket owners (test workspace).' }
-            : { actor: 'system', via: 'slack', text: 'Added to the Slack daily digest (test workspace).' },
-        );
-      }
     }
     pendingRef.current = pendingRef.current.filter((p) => !changes.some((c) => c.sourceId === p.sourceId));
-    setAlerts((a) => [...created.reverse(), ...a]);
     setApplied((prevApplied) => {
       const copy = { ...prevApplied };
       for (const [actionId, alertId] of Object.entries(appliedUpdates)) copy[actionId] = { ...copy[actionId], alertId };
       return copy;
     });
-    if (created.some((a) => a.level > 1)) setTab('alerts');
+    announce(created);
   }
 
   const scanRef = useRef(scan);
@@ -180,13 +256,24 @@ export default function App({ initial, origin }: { initial: RadarData; origin: D
   // ---- Upstream teams (simulated) ---------------------------------------
   function makeUpstreamChange(actionId: string) {
     const action = UPSTREAM_ACTIONS.find((a) => a.id === actionId)!;
-    const next = action.apply(sourcesRef.current);
+    const said = `${action.team}: ${action.label}. (Simulation: downstream teams are not told.)`;
+    if (serverMode) {
+      server
+        .makeUpstreamChange(actionId)
+        .then((list) => {
+          setApplied(appliedFromServer(list));
+          addLog({ actor: 'upstream', text: said });
+        })
+        .catch((err) => serverFailed('Upstream change', err));
+      return;
+    }
+    const next = applyUpstream(action.op, sourcesRef.current);
     const changedId = next.find((s, i) => s !== sourcesRef.current[i])?.id;
     sourcesRef.current = next;
     setSources(next);
     if (changedId) pendingRef.current.push({ actionId, sourceId: changedId, at: Date.now() });
     setApplied((a) => ({ ...a, [actionId]: { at: now() } }));
-    addLog({ actor: 'upstream', text: `${action.team}: ${action.label}. (Simulation: downstream teams are not told.)` });
+    addLog({ actor: 'upstream', text: said });
   }
 
   // ---- Ideas and decisions ----------------------------------------------
@@ -235,7 +322,22 @@ export default function App({ initial, origin }: { initial: RadarData; origin: D
   function resolveAlert(alertId: number, action: 'approve' | 'hold', via: 'radar' | 'slack') {
     const alert = alerts.find((a) => a.id === alertId);
     if (!alert) return;
+    if (serverMode) {
+      // The in-page Slack card is a preview; on the server this is recorded as the radar.
+      server
+        .resolve(alertId, action)
+        .then((stored) => {
+          setAlerts((all) => all.map((a) => (a.id === alertId ? fromServer(stored) : a)));
+          afterResolve(alert, action, 'radar');
+        })
+        .catch((err) => serverFailed(action === 'approve' ? 'Approve' : 'Hold', err));
+      return;
+    }
     setAlerts((all) => all.map((a) => (a.id === alertId ? { ...a, status: action === 'approve' ? 'approved' : 'held' } : a)));
+    afterResolve(alert, action, via);
+  }
+
+  function afterResolve(alert: Alert, action: 'approve' | 'hold', via: 'radar' | 'slack') {
     if (action === 'hold') {
       addLog({ actor: 'you', via, text: `Held: ${alert.change.summary}. Stays open; reminder in 24 hours. Nothing is approved by default.` });
       return;
@@ -252,6 +354,13 @@ export default function App({ initial, origin }: { initial: RadarData; origin: D
   }
 
   function reset() {
+    if (serverMode) {
+      server
+        .reset()
+        .then(() => window.location.reload())
+        .catch((err) => serverFailed('Reset', err));
+      return;
+    }
     setTab('console');
     setIdeaId(null);
     setConfirmed({});
@@ -292,11 +401,22 @@ export default function App({ initial, origin }: { initial: RadarData; origin: D
           </span>
         </div>
         <div className="header-actions">
-          <span className="watcher" title="The watcher compares every table with its last snapshot">
-            <i className={countdown === SCAN_SECONDS ? 'blink' : ''} />
-            Watcher · last scan {lastScan} · next in {countdown}s
+          <span
+            className="watcher"
+            title={
+              serverMode
+                ? 'The server watcher compares every table with its last snapshot; this page asks it to scan while open'
+                : 'The watcher (in this browser) compares every table with its last snapshot'
+            }
+          >
+            <i className={!serverReadOnly && countdown === SCAN_SECONDS ? 'blink' : ''} />
+            {serverReadOnly
+              ? 'Watcher · on the server schedule'
+              : `${serverMode ? 'Server watcher' : 'Watcher'} · last scan ${lastScan} · next in ${countdown}s`}
           </span>
-          <button onClick={() => setTab('upstream')}>Make an upstream change</button>
+          <button onClick={() => setTab('upstream')} disabled={serverReadOnly}>
+            Make an upstream change
+          </button>
           <button className="ghost" onClick={reset}>
             Reset demo
           </button>

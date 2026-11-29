@@ -140,12 +140,25 @@ Built in stages. Each stage is useful on its own and is checked against held-out
 
 ## The watcher, for real
 
-Today the watcher diffs an in-memory catalog every 3 seconds. In the backend:
+Built in milestone 2 (`backend/app/watcher.py`, `alerting.py`, `jobs.py`, `slack.py`):
 
-- EventBridge Scheduler runs the `watcher` Lambda every 15 minutes.
-- **Demo:** it diffs the `sources` tables, which `/sim/upstream/*` changes, the same way the Upstream tab does now.
-- **Later, real catalogs:** read `information_schema.columns` (Postgres, Redshift `svv_columns`) or Databricks Unity Catalog's `information_schema`, plus each table's last-modified time. The diff and impact logic (`src/watcher.ts` today) moves to Python unchanged in meaning, with the same tests.
-- Level 3 alerts post to Slack with **Approve** / **Hold** buttons that call `/api/slack/actions`; level 2 goes into a daily digest message.
+- **How it finds changes:** each scan compares the live catalog with the newest row in `catalog_snapshots`. Nothing tells it what changed. A change becomes a row in `alerts` with its level, the tickets that read the changed table or column (`direct`) and the tickets after them (`downstream`).
+- **Same logic in two places:** `backend/app/watcher.py` is a port of `src/watcher.ts` (which still runs in the browser in offline mode). Both test suites run the expected results in `seed/watcher-cases.json`, so they can't drift apart.
+- **When it runs:** `app.jobs.scheduled_scan` is the Lambda entry point for EventBridge Scheduler, every 15 minutes (infra comes with the backend deploy). While the radar page is open it also calls `POST /api/watcher/scan` every 3 seconds, so the demo shows results immediately. A scan holds a Postgres advisory lock, so the schedule and a page can't record the same change twice. Every 15 minutes, not every minute, so Neon's free compute can sleep when nobody is looking.
+- **Demo upstream team:** `POST /api/sim/upstream/{id}` applies a change from `seed/upstream.json` to the catalog tables (the same data the browser uses). It tells the watcher nothing. Because the fictional tables have no real jobs writing to them, the demo keeps their update time fresh before each scan, except for tables the simulated team deliberately stopped.
+- **Slack:** with `SLACK_WEBHOOK_URL` set, level 3 alerts post with **Approve** / **Hold** buttons and level 2 posts a heads-up (one message per alert; a daily digest can come later). Button clicks arrive at `POST /api/slack/actions`, are checked against Slack's request signature (`SLACK_SIGNING_SECRET`, requests older than 5 minutes rejected), then update the alert and replace the Slack message with the outcome.
+- **Writes are off by default:** the demo's write endpoints (upstream changes, scan now, approve/hold from the radar, reset) work only with `DEMO_WRITES=true`, which `scripts/dev.py` sets locally. Reads stay public. Real logins replace this switch later. Slack clicks don't depend on it: Slack's signature authenticates them.
+- **Later, real catalogs:** read `information_schema.columns` (Postgres, Redshift `svv_columns`) or Databricks Unity Catalog's `information_schema`, plus each table's last-modified time, in place of the `sources` tables.
+
+### Connecting Slack (optional, about 10 minutes)
+
+1. At api.slack.com/apps, **Create New App → From scratch**, in a workspace you own (a free test workspace is fine).
+2. **Incoming Webhooks** → on → **Add New Webhook to Workspace**, pick a channel. Copy the URL into `SLACK_WEBHOOK_URL`.
+3. **Basic Information → Signing Secret**: copy into `SLACK_SIGNING_SECRET`.
+4. **Interactivity & Shortcuts** → on → Request URL `https://<your site>/api/slack/actions`. Slack must reach it over the internet, so buttons work once the backend is deployed; locally, messages still post but clicks can't arrive.
+5. Set `SITE_URL` so the "Open radar" button links to your site.
+
+Locally, put these in `backend/.env` (ignored by git). Never commit them.
 
 ## Security
 
@@ -189,7 +202,7 @@ infra/            cloudformation.yml (hosting) + api.yml (backend)
 Each is its own `feature/*` branch and PR; releases ship when a milestone is done.
 
 1. **Data in Postgres.** Schema, migrations, seed with today's fictional data, `/radar` and `/tickets`; the frontend reads from the API instead of `data.ts`. *(Built on `feature/backend-db`: 7 tables in `backend/app/tables.py` — sources, source_columns, projects, tickets, ticket_dependencies, ticket_reads, past_projects. Past projects keep revenue as one annual figure for now; the per-quarter `project_revenue` table arrives with real revenue data. Ideas and upstream changes stay in the browser until milestones 2–3. The frontend falls back to `seed/demo.json` when the API is unreachable.)*
-2. **Watcher on a schedule.** `watcher` Lambda, alerts in the database, Slack webhook, then Slack buttons.
+2. **Watcher on a schedule.** `watcher` Lambda, alerts in the database, Slack webhook, then Slack buttons. *(Built on `feature/watcher`: migration 0002 adds `catalog_snapshots`, `alerts`, `sim_actions` and `sources.changed_at`; one `alerts` table holds each change and its handling, in place of separate `changes` and `alerts`. See “The watcher, for real” above. The EventBridge schedule and Lambda infra come with the backend deploy.)*
 3. **Ideas end to end.** Submit, evaluate (stage 1 + today's rules), decide, all stored, with the activity log in `events`.
 4. **Claude drafting.** Draft tickets with structured outputs, validated against `sources`.
 5. **Learning.** Effort model (stage 2) and the training workflow; revenue range from neighbours (stage 3).
