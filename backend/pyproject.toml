@@ -5,6 +5,7 @@ description = "Ticket Radar backend: FastAPI on AWS Lambda, Postgres via SQLAlch
 requires-python = ">=3.12,<3.13"
 dependencies = [
     "alembic>=1.20.1",
+    "anthropic>=2.14.0",
     "fastapi>=0.165.0",
     "mangum>=0.22.0",
     "psycopg[binary]>=3.2",

@@ -147,6 +147,13 @@ details summary { cursor: pointer; color: var(--muted); font-size: 13.5px; }
 .decided-validate { background: rgba(233, 151, 63, 0.14); color: var(--warn); }
 .decided-pass { background: rgba(229, 72, 77, 0.14); color: #f87171; }
 
+.claude-draft { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; padding: 10px 12px; border: 1px dashed var(--line); border-radius: 8px; font-size: 13.5px; }
+.claude-draft > .muted { flex: 1 1 240px; }
+.claude-draft button { padding: 6px 12px; border-color: var(--accent); }
+.claude-draft button:disabled { border-color: var(--line); opacity: 0.6; cursor: not-allowed; }
+.claude-draft .fineprint { flex-basis: 100%; margin-top: 0; }
+.claude-draft .draft-error { flex-basis: 100%; color: var(--alert); font-size: 13px; }
+
 .prio { font-size: 11.5px; padding: 1px 8px; border-radius: 999px; border: 1px solid; margin-left: 6px; }
 .prio-major { color: #e9973f; }
 .prio-medium { color: #5aa9e6; }

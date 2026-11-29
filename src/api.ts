@@ -35,12 +35,12 @@ export class ApiError extends Error {
   }
 }
 
-async function call<T>(method: 'GET' | 'POST' | 'PUT', path: string, body?: unknown): Promise<T> {
+async function call<T>(method: 'GET' | 'POST' | 'PUT', path: string, body?: unknown, timeoutMs = 10000): Promise<T> {
   const res = await fetch(path, {
     method,
     headers: { Accept: 'application/json', ...(body ? { 'Content-Type': 'application/json' } : {}) },
     body: body ? JSON.stringify(body) : undefined,
-    signal: AbortSignal.timeout(10000),
+    signal: AbortSignal.timeout(timeoutMs),
   });
   if (!res.ok) {
     const detail = await res.json().then((j) => j.detail as string, () => res.statusText);
@@ -56,6 +56,15 @@ export interface ServerIdea extends Omit<Idea, 'assumptions'> {
   origin: 'seed' | 'radar';
   decision?: 'go' | 'validate' | 'pass';
   evaluation?: { id: number; recommendation: string; createdAt: string };
+  draftedModel?: string;
+}
+
+/** Whether Claude drafting is set up, and this month's spend against the cap (GET /api/claude/budget). */
+export interface ClaudeBudget {
+  configured: boolean;
+  model: string;
+  spentUsd: number;
+  capUsd: number;
 }
 
 /** One line of the activity log (GET /api/events). */
@@ -78,6 +87,9 @@ export const server = {
     call<ServerIdea>('PUT', `/api/ideas/${id}/assumptions/${position}`, { confirmed }),
   decide: (id: string, decision: 'go' | 'validate' | 'pass') =>
     call<{ idea: ServerIdea; published: string[] }>('POST', `/api/ideas/${id}/decision`, { decision }),
+  // Claude can take a while (and retries once on a bad plan), so this one waits longer.
+  draft: (id: string) => call<ServerIdea>('POST', `/api/ideas/${id}/draft`, undefined, 120000),
+  claudeBudget: () => call<ClaudeBudget>('GET', '/api/claude/budget'),
   events: () => call<ServerEvent[]>('GET', '/api/events'),
   scan: () => call<{ scannedAt: string; alerts: ServerAlert[]; sources: Source[] }>('POST', '/api/watcher/scan'),
   alerts: () => call<ServerAlert[]>('GET', '/api/alerts'),

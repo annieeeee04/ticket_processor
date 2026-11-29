@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState, type CSSProperties, type FormEven
 import {
   ApiError,
   server,
+  type ClaudeBudget,
   type DataOrigin,
   type ServerAlert,
   type ServerEvent,
@@ -84,6 +85,7 @@ function toIdea(i: ServerIdea): Idea {
     tags: i.tags,
     assumptions: i.assumptions.map(({ text, owner }) => ({ text, owner })),
     tickets: i.tickets,
+    draftedModel: i.draftedModel,
   };
 }
 
@@ -136,6 +138,7 @@ export default function App({ initial, origin }: { initial: RadarData; origin: D
   ticketsRef.current = tickets;
 
   const [ideaList, setIdeaList] = useState<Idea[]>(IDEAS);
+  const [claudeBudget, setClaudeBudget] = useState<ClaudeBudget | null>(null);
   const idea = ideaList.find((i) => i.id === ideaId) ?? null;
   const decision = ideaId ? decisions[ideaId] : undefined;
 
@@ -242,6 +245,7 @@ export default function App({ initial, origin }: { initial: RadarData; origin: D
         setFixNotes(notes);
       })
       .catch((err) => serverFailed('Loading alerts', err));
+    server.claudeBudget().then(setClaudeBudget, () => setClaudeBudget(null));
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   function scan() {
@@ -349,6 +353,19 @@ export default function App({ initial, origin }: { initial: RadarData; origin: D
       setConfirmed((all) => ({ ...all, [created.id]: [] }));
       chooseIdea(created.id);
     });
+  }
+
+  /** Claude drafts the build tickets; the server validates them against the catalog first. */
+  function draftWithClaude(): Promise<void> {
+    if (!idea) return Promise.resolve();
+    const id = idea.id;
+    return server
+      .draft(id)
+      .then((drafted) => setIdeaList((all) => all.map((i) => (i.id === id ? toIdea(drafted) : i))))
+      .finally(() => {
+        refreshLog();
+        server.claudeBudget().then(setClaudeBudget, () => {});
+      });
   }
 
   function toggleAssumption(index: number) {
@@ -583,6 +600,7 @@ export default function App({ initial, origin }: { initial: RadarData; origin: D
                   decision={decision}
                   onToggleAssumption={toggleAssumption}
                   onDecide={decide}
+                  claude={serverMode && !serverReadOnly && claudeBudget ? { budget: claudeBudget, onDraft: draftWithClaude } : undefined}
                 />
               )}
             </div>

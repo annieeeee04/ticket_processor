@@ -62,6 +62,18 @@ idea from the console, and the activity log is the server's append-only `events`
 `uv run python -m app.jobs`. Backend tests: `cd backend && uv run pytest`. Slack setup is in
 [docs/BACKEND.md](docs/BACKEND.md#connecting-slack-optional-about-10-minutes).
 
+**Claude drafting (optional).** To let Claude draft an idea's build tickets ("Draft tickets with
+Claude" on the decision card), put your key in `backend/.env` (git-ignored) and restart the backend:
+
+```
+ANTHROPIC_API_KEY=...
+DRAFT_MODEL=claude-opus-5-5          # or claude-haiku-5-5, about 40x cheaper
+CLAUDE_MONTHLY_BUDGET_USD=5          # calls stop once this month's spend reaches it
+```
+
+Each draft is checked against the table catalog before it is saved, and its tokens and cost are
+recorded. Without a key the button stays disabled.
+
 ```bash
 npm test        # unit tests for the watcher and the estimate
 ```
@@ -102,7 +114,6 @@ projects above 25% similarity, and uses the top three:
 
 ## Not built yet
 
-- Free-text ideas and ticket drafting with an LLM
 - Real change detection against live catalogs (today the watcher diffs an in-memory catalog)
 - Real Slack buttons (needs a backend for Slack callbacks)
 - Replaying the log on the radar
