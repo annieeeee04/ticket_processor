@@ -3,7 +3,7 @@
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 from pydantic.alias_generators import to_camel
 
 
@@ -93,3 +93,79 @@ class UpstreamActionOut(Out):
 
 class ResolveIn(Out):
     action: Literal["approve", "hold"]
+
+
+# ── Milestone 3: ideas, decisions and the activity log ──────────────────────────
+
+
+class AssumptionOut(Out):
+    text: str
+    owner: Literal["PM", "TPM", "Dev"]
+    confirmed: bool
+    confirmed_by: str | None = None
+
+
+class Revenue(Out):
+    low: int
+    high: int
+
+
+class SimilarOut(Out):
+    project: str  # past project id
+    score: float
+
+
+class EvaluationOut(Out):
+    id: int
+    model_version: str
+    revenue: Revenue | None = None
+    weeks: int | None = None
+    feasibility: Literal["High", "Medium", "Low"]
+    recommendation: Literal["go", "validate", "pass", "insufficient"]
+    reason: str
+    risks: list[str]
+    similar: list[SimilarOut]
+    created_at: datetime
+
+
+class IdeaOut(Out):
+    id: str
+    title: str
+    pitch: str
+    tags: list[str]
+    project: str
+    assumptions: list[AssumptionOut]
+    tickets: list[dict]  # drafted tickets, in the frontend's TicketDraft shape
+    origin: Literal["seed", "radar"]
+    decision: Literal["go", "validate", "pass"] | None = None  # the latest one
+    evaluation: EvaluationOut | None = None  # the latest one
+
+
+class NewIdeaIn(Out):
+    title: str = Field(min_length=3, max_length=120)
+    pitch: str = Field(min_length=3, max_length=600)
+    tags: list[str] = Field(min_length=1, max_length=10)
+
+
+class AssumptionIn(Out):
+    confirmed: bool
+
+
+class DecisionIn(Out):
+    decision: Literal["go", "validate", "pass"]
+
+
+class DecisionOut(Out):
+    idea: IdeaOut
+    published: list[str]  # ticket ids created by a Go
+
+
+class EventOut(Out):
+    id: int
+    at: datetime
+    actor: Literal["system", "agent", "you", "upstream"]
+    via: Literal["radar", "slack"] | None = None
+    kind: str
+    text: str
+    subject_type: str | None = None
+    subject_id: str | None = None

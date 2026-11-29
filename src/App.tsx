@@ -1,6 +1,14 @@
-import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
-import { ApiError, server, type DataOrigin, type ServerAlert, type ServerUpstreamAction } from './api';
-import { applyUpstream, AREA_ORDER, AREA_SHORT, IDEAS, UPSTREAM_ACTIONS, type RadarData, type Source, type Ticket } from './data';
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent } from 'react';
+import {
+  ApiError,
+  server,
+  type DataOrigin,
+  type ServerAlert,
+  type ServerEvent,
+  type ServerIdea,
+  type ServerUpstreamAction,
+} from './api';
+import { applyUpstream, AREA_ORDER, AREA_SHORT, IDEAS, UPSTREAM_ACTIONS, type Idea, type RadarData, type Source, type Ticket } from './data';
 import { ResizeHandle, useSplit } from './ResizeHandle';
 import { DecisionCard, type Decision } from './DecisionCard';
 import { evaluateIdea, type Recommendation } from './evaluate';
@@ -68,6 +76,22 @@ function fromServer(a: ServerAlert): Alert {
   };
 }
 
+function toIdea(i: ServerIdea): Idea {
+  return {
+    id: i.id,
+    title: i.title,
+    pitch: i.pitch,
+    tags: i.tags,
+    assumptions: i.assumptions.map(({ text, owner }) => ({ text, owner })),
+    tickets: i.tickets,
+  };
+}
+
+// Server log ids are negative so they never clash with this page's own entries.
+function eventToLog(e: ServerEvent): LogEntry {
+  return { id: -e.id, time: timeOf(e.at), actor: e.actor, via: e.via, text: e.text };
+}
+
 function appliedFromServer(list: ServerUpstreamAction[]): Record<string, { at: string; alertId?: number }> {
   const out: Record<string, { at: string; alertId?: number }> = {};
   for (const a of list) if (a.appliedAt) out[a.id] = { at: timeOf(a.appliedAt), alertId: a.alertId };
@@ -111,7 +135,8 @@ export default function App({ initial, origin }: { initial: RadarData; origin: D
   sourcesRef.current = sources;
   ticketsRef.current = tickets;
 
-  const idea = IDEAS.find((i) => i.id === ideaId) ?? null;
+  const [ideaList, setIdeaList] = useState<Idea[]>(IDEAS);
+  const idea = ideaList.find((i) => i.id === ideaId) ?? null;
   const decision = ideaId ? decisions[ideaId] : undefined;
 
   const shownTickets = useMemo(() => {
@@ -143,7 +168,7 @@ export default function App({ initial, origin }: { initial: RadarData; origin: D
   const scanInFlight = useRef(false);
 
   function announce(created: Alert[]) {
-    for (const a of created) {
+    for (const a of serverMode ? [] : created) {
       addLog({ actor: 'system', text: `Scan found a change nobody announced: ${a.change.summary}.` });
       if (a.level === 1) {
         addLog({ actor: 'agent', text: a.direct.length ? 'Level 1: logged only.' : 'Level 1: no ticket reads it. Logged only.' });
@@ -161,6 +186,15 @@ export default function App({ initial, origin }: { initial: RadarData; origin: D
     }
     setAlerts((prev) => [...[...created].reverse(), ...prev]);
     if (created.some((a) => a.level > 1)) setTab('alerts');
+  }
+
+  // With the API the activity log lives on the server (append-only `events`); the page shows it.
+  function refreshLog() {
+    if (!serverMode) return;
+    server
+      .events()
+      .then((list) => setLog(list.map(eventToLog)))
+      .catch(() => {});
   }
 
   function serverFailed(what: string, err: unknown) {
@@ -182,6 +216,7 @@ export default function App({ initial, origin }: { initial: RadarData; origin: D
         setSources(res.sources);
         if (res.alerts.length) {
           announce(res.alerts.map(fromServer));
+          refreshLog();
           return server.upstreamActions().then((list) => setApplied(appliedFromServer(list)));
         }
       })
@@ -194,10 +229,14 @@ export default function App({ initial, origin }: { initial: RadarData; origin: D
   // Coming back to the page: alerts and simulated changes are stored on the server.
   useEffect(() => {
     if (!serverMode) return;
-    Promise.all([server.alerts(), server.upstreamActions()])
-      .then(([stored, actions]) => {
+    Promise.all([server.alerts(), server.upstreamActions(), server.ideas(), server.events()])
+      .then(([stored, actions, storedIdeas, log]) => {
         setAlerts(stored.map(fromServer));
         setApplied(appliedFromServer(actions));
+        setIdeaList(storedIdeas.map(toIdea));
+        setConfirmed(Object.fromEntries(storedIdeas.map((i) => [i.id, i.assumptions.map((a) => a.confirmed)])));
+        setDecisions(Object.fromEntries(storedIdeas.flatMap((i) => (i.decision ? [[i.id, i.decision]] : []))));
+        setLog(log.map(eventToLog));
         const notes: Record<string, string> = {};
         for (const a of stored) if (a.status === 'approved') for (const id of a.direct) notes[id] ??= a.fix;
         setFixNotes(notes);
@@ -265,7 +304,7 @@ export default function App({ initial, origin }: { initial: RadarData; origin: D
         .makeUpstreamChange(actionId)
         .then((list) => {
           setApplied(appliedFromServer(list));
-          addLog({ actor: 'upstream', text: said });
+          refreshLog();
         })
         .catch((err) => serverFailed('Upstream change', err));
       return;
@@ -281,11 +320,19 @@ export default function App({ initial, origin }: { initial: RadarData; origin: D
 
   // ---- Ideas and decisions ----------------------------------------------
   function chooseIdea(id: string) {
-    const next = IDEAS.find((i) => i.id === id)!;
     setIdeaId(id);
     setSelected(null);
     setTab('console');
     if (decisions[id]) return;
+    if (serverMode) {
+      // The card evaluates on the page; the server stores its own copy of the evaluation.
+      server
+        .evaluateIdea(id)
+        .then(refreshLog)
+        .catch((err) => serverFailed('Evaluation', err));
+      return;
+    }
+    const next = ideaList.find((i) => i.id === id)!;
     const ev = evaluateIdea(next, initial.history, sources, confirmed[id] ?? []);
     addLog(
       { actor: 'you', via: 'radar', text: `Submitted idea: ${next.title}` },
@@ -296,17 +343,48 @@ export default function App({ initial, origin }: { initial: RadarData; origin: D
     );
   }
 
+  function submitIdea(form: { title: string; pitch: string; tags: string[] }): Promise<void> {
+    return server.submitIdea(form).then((created) => {
+      setIdeaList((all) => [...all, toIdea(created)]);
+      setConfirmed((all) => ({ ...all, [created.id]: [] }));
+      chooseIdea(created.id);
+    });
+  }
+
   function toggleAssumption(index: number) {
     if (!idea) return;
     const next = [...(confirmed[idea.id] ?? [])];
     next[index] = !next[index];
     setConfirmed({ ...confirmed, [idea.id]: next });
     const a = idea.assumptions[index];
+    if (serverMode) {
+      const before = confirmed[idea.id] ?? [];
+      server
+        .setAssumption(idea.id, index, !!next[index])
+        .then(refreshLog)
+        .catch((err) => {
+          setConfirmed((all) => ({ ...all, [idea.id]: before }));
+          serverFailed('Saving the assumption', err);
+        });
+      return;
+    }
     addLog({ actor: 'you', via: 'radar', text: `${next[index] ? 'Marked confirmed' : 'Reopened'} (${a.owner}): ${a.text}` });
   }
 
   function decide(d: Decision, rec: Recommendation) {
     if (!idea) return;
+    if (serverMode) {
+      server
+        .decide(idea.id, d)
+        .then((res) => {
+          setDecisions((all) => ({ ...all, [idea.id]: d }));
+          refreshLog();
+          // Go published the drafts as real tickets: reload them from the server.
+          if (res.published.length) return server.radar().then((r) => setTickets(r.tickets));
+        })
+        .catch((err) => serverFailed('Decision', err));
+      return;
+    }
     setDecisions({ ...decisions, [idea.id]: d });
     const against = rec !== d && rec !== 'insufficient' ? ` (recommendation was ${REC_WORD[rec]})` : '';
     addLog({ actor: 'you', via: 'radar', text: `Decision on "${idea.title}": ${DECISION_WORD[d]}${against}` });
@@ -332,6 +410,7 @@ export default function App({ initial, origin }: { initial: RadarData; origin: D
         .then((stored) => {
           setAlerts((all) => all.map((a) => (a.id === alertId ? fromServer(stored) : a)));
           afterResolve(alert, action, 'radar');
+          refreshLog();
         })
         .catch((err) => serverFailed(action === 'approve' ? 'Approve' : 'Hold', err));
       return;
@@ -342,7 +421,7 @@ export default function App({ initial, origin }: { initial: RadarData; origin: D
 
   function afterResolve(alert: Alert, action: 'approve' | 'hold', via: 'radar' | 'slack') {
     if (action === 'hold') {
-      addLog({ actor: 'you', via, text: `Held: ${alert.change.summary}. Stays open; reminder in 24 hours. Nothing is approved by default.` });
+      if (!serverMode) addLog({ actor: 'you', via, text: `Held: ${alert.change.summary}. Stays open; reminder in 24 hours. Nothing is approved by default.` });
       return;
     }
     setFixNotes((notes) => {
@@ -350,7 +429,8 @@ export default function App({ initial, origin }: { initial: RadarData; origin: D
       for (const id of alert.direct) copy[id] = alert.fix;
       return copy;
     });
-    addLog(
+    if (!serverMode)
+      addLog(
       { actor: 'you', via, text: `Approved the fix for ${alert.direct.join(', ')}.` },
       { actor: 'agent', text: `Updated the suggestions on ${alert.direct.join(', ')}. No code was changed.` },
     );
@@ -482,13 +562,18 @@ export default function App({ initial, origin }: { initial: RadarData; origin: D
             <div>
               <p className="muted">Pick an idea to send to the console. It is scored against past projects and drafted into tickets from Idea to Prod.</p>
               <div className="ideas">
-                {IDEAS.map((i) => (
+                {ideaList.map((i) => (
                   <button key={i.id} className={`idea ${ideaId === i.id ? 'active' : ''}`} onClick={() => chooseIdea(i.id)}>
                     <strong>{i.title}</strong>
-                    <span>{decisions[i.id] ? `Decided: ${DECISION_WORD[decisions[i.id]]}` : 'Not evaluated yet'}</span>
+                    <span>{decisions[i.id] ? `Decided: ${DECISION_WORD[decisions[i.id]]}` : 'No decision yet'}</span>
                   </button>
                 ))}
               </div>
+              {serverMode && !serverReadOnly ? (
+                <NewIdeaForm onSubmit={submitIdea} knownTags={[...new Set(initial.history.flatMap((h) => h.tags))].sort()} />
+              ) : (
+                <p className="fineprint">Submitting your own idea needs the backend (see the README).</p>
+              )}
               {idea && (
                 <DecisionCard
                   idea={idea}
@@ -912,4 +997,77 @@ function DetailsView({
   }
 
   return <p className="muted">Click a ticket or a table on the radar, or a row in the Tickets tab, to see its details.</p>;
+}
+
+function NewIdeaForm({
+  onSubmit,
+  knownTags,
+}: {
+  onSubmit: (form: { title: string; pitch: string; tags: string[] }) => Promise<void>;
+  knownTags: string[];
+}) {
+  const [open, setOpen] = useState(false);
+  const [title, setTitle] = useState('');
+  const [pitch, setPitch] = useState('');
+  const [tags, setTags] = useState('');
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  if (!open) {
+    return (
+      <button className="ghost new-idea-toggle" onClick={() => setOpen(true)}>
+        + Submit your own idea
+      </button>
+    );
+  }
+
+  function submit(e: FormEvent) {
+    e.preventDefault();
+    const tagList = tags.split(',').map((t) => t.trim()).filter(Boolean);
+    if (!title.trim() || !pitch.trim() || tagList.length === 0) {
+      setError('Add a title, a one-line pitch and at least one tag.');
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    onSubmit({ title: title.trim(), pitch: pitch.trim(), tags: tagList })
+      .then(() => {
+        setOpen(false);
+        setTitle('');
+        setPitch('');
+        setTags('');
+      })
+      .catch((err) => setError(err instanceof Error ? err.message : String(err)))
+      .finally(() => setBusy(false));
+  }
+
+  return (
+    <form className="card new-idea" onSubmit={submit}>
+      <h3>New idea</h3>
+      <label>
+        Title
+        <input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Slack digest for alerts" maxLength={120} />
+      </label>
+      <label>
+        Pitch
+        <textarea value={pitch} onChange={(e) => setPitch(e.target.value)} placeholder="One sentence: who it helps and why they would pay." maxLength={600} rows={2} />
+      </label>
+      <label>
+        Tags <span className="muted">(comma separated; matched against past projects)</span>
+        <input value={tags} onChange={(e) => setTags(e.target.value)} placeholder="notifications, slack, enterprise" />
+      </label>
+      <p className="fineprint">
+        Past project tags: {knownTags.join(', ')}. Drafting the build tickets comes with Claude in milestone 4.
+      </p>
+      {error && <p className="form-error">{error}</p>}
+      <div className="buttons two">
+        <button className="primary" type="submit" disabled={busy}>
+          {busy ? 'Submitting…' : 'Submit and evaluate'}
+        </button>
+        <button type="button" onClick={() => setOpen(false)} disabled={busy}>
+          Cancel
+        </button>
+      </div>
+    </form>
+  );
 }

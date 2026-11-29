@@ -1,4 +1,4 @@
-import type { RadarData, Source } from './data';
+import type { Idea, RadarData, Source } from './data';
 import { DEMO } from './demoData';
 import type { Change, Level } from './watcher';
 
@@ -35,7 +35,7 @@ export class ApiError extends Error {
   }
 }
 
-async function call<T>(method: 'GET' | 'POST', path: string, body?: unknown): Promise<T> {
+async function call<T>(method: 'GET' | 'POST' | 'PUT', path: string, body?: unknown): Promise<T> {
   const res = await fetch(path, {
     method,
     headers: { Accept: 'application/json', ...(body ? { 'Content-Type': 'application/json' } : {}) },
@@ -49,8 +49,36 @@ async function call<T>(method: 'GET' | 'POST', path: string, body?: unknown): Pr
   return (res.status === 204 ? undefined : await res.json()) as T;
 }
 
-/** The server-side watcher. Used when the page loaded its data from the API. */
+/** An idea as the backend stores it (GET /api/ideas): the frontend Idea plus its stored state. */
+export interface ServerIdea extends Omit<Idea, 'assumptions'> {
+  project: string;
+  assumptions: (Idea['assumptions'][number] & { confirmed: boolean })[];
+  origin: 'seed' | 'radar';
+  decision?: 'go' | 'validate' | 'pass';
+  evaluation?: { id: number; recommendation: string; createdAt: string };
+}
+
+/** One line of the activity log (GET /api/events). */
+export interface ServerEvent {
+  id: number;
+  at: string;
+  actor: 'system' | 'agent' | 'you' | 'upstream';
+  via?: 'radar' | 'slack';
+  kind: string;
+  text: string;
+}
+
+/** The server-side watcher, ideas and log. Used when the page loaded its data from the API. */
 export const server = {
+  radar: () => call<RadarData>('GET', '/api/radar'),
+  ideas: () => call<ServerIdea[]>('GET', '/api/ideas'),
+  submitIdea: (idea: { title: string; pitch: string; tags: string[] }) => call<ServerIdea>('POST', '/api/ideas', idea),
+  evaluateIdea: (id: string) => call<unknown>('POST', `/api/ideas/${id}/evaluate`),
+  setAssumption: (id: string, position: number, confirmed: boolean) =>
+    call<ServerIdea>('PUT', `/api/ideas/${id}/assumptions/${position}`, { confirmed }),
+  decide: (id: string, decision: 'go' | 'validate' | 'pass') =>
+    call<{ idea: ServerIdea; published: string[] }>('POST', `/api/ideas/${id}/decision`, { decision }),
+  events: () => call<ServerEvent[]>('GET', '/api/events'),
   scan: () => call<{ scannedAt: string; alerts: ServerAlert[]; sources: Source[] }>('POST', '/api/watcher/scan'),
   alerts: () => call<ServerAlert[]>('GET', '/api/alerts'),
   upstreamActions: () => call<ServerUpstreamAction[]>('GET', '/api/sim/upstream'),

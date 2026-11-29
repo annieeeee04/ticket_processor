@@ -5,7 +5,7 @@ from datetime import timedelta
 
 from sqlalchemy import Connection, func, insert, select, text, update
 
-from app import queries
+from app import events, queries
 from app.config import REPO_ROOT
 from app.schemas import AlertOut, UpstreamActionOut
 from app.tables import alerts, catalog_snapshots, sim_actions, source_columns, sources, tickets
@@ -97,7 +97,21 @@ def scan(conn: Connection) -> list[AlertOut]:
             .returning(*alerts.c)
         ).one()
         created.append(_alert_out(row))
+        _log_detection(conn, row.id, change, impact)
     return created
+
+
+def _log_detection(conn: Connection, alert_id: int, change: dict, impact: dict) -> None:
+    ref = {"subject_type": "alert", "subject_id": alert_id}
+    events.log(
+        conn, "system", "alert.detected", f"Scan found a change nobody announced: {change['summary']}.", **ref
+    )
+    if impact["level"] == 1:
+        text_ = "Level 1: logged only." if impact["direct"] else "Level 1: no ticket reads it. Logged only."
+    else:
+        after = f"; {', '.join(impact['downstream'])} come after them" if impact["downstream"] else ""
+        text_ = f"Level {impact['level']}: {', '.join(impact['direct'])} read it directly{after}."
+    events.log(conn, "agent", "alert.traced", text_, **ref)
 
 
 def resolve(conn: Connection, alert_id: int, action: str, via: str, by: str) -> AlertOut:
@@ -121,6 +135,28 @@ def resolve(conn: Connection, alert_id: int, action: str, via: str, by: str) -> 
             update(tickets)
             .where(tickets.c.id.in_(list(row.direct)))
             .values(suggestion=row.fix, updated_at=func.now())
+        )
+    ref = {"subject_type": "alert", "subject_id": alert_id}
+    summary = row.change["summary"]
+    if action == "hold":
+        events.log(
+            conn,
+            "you",
+            "alert.held",
+            f"Held: {summary}. Stays open; reminder in 24 hours. Nothing is approved by default.",
+            via=via,
+            **ref,
+        )
+    else:
+        events.log(
+            conn, "you", "alert.approved", f"Approved the fix for {', '.join(row.direct)}.", via=via, **ref
+        )
+        events.log(
+            conn,
+            "agent",
+            "suggestions.updated",
+            f"Updated the suggestions on {', '.join(row.direct)}. No code was changed.",
+            **ref,
         )
     return _alert_out(conn.execute(select(alerts).where(alerts.c.id == alert_id)).one())
 
@@ -209,3 +245,11 @@ def apply_upstream_action(conn: Connection, action_id: str) -> None:
             )
     conn.execute(update(sources).where(sources.c.id == sid).values(changed_at=func.now()))
     conn.execute(insert(sim_actions).values(action_id=action_id, source_id=sid))
+    events.log(
+        conn,
+        "upstream",
+        "upstream.changed",
+        f"{action['team']}: {action['label']}. (Simulation: downstream teams are not told.)",
+        subject_type="source",
+        subject_id=sid,
+    )

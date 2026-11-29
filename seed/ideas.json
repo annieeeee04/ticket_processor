@@ -1,0 +1,356 @@
+[
+  {
+    "id": "usage-alerts",
+    "title": "Usage alerts for enterprise customers",
+    "pitch": "Email enterprise admins when their team reaches 80% of a plan limit, so they upgrade instead of getting blocked.",
+    "tags": [
+      "alerts",
+      "usage",
+      "enterprise",
+      "notifications"
+    ],
+    "assumptions": [
+      {
+        "text": "At least 3 existing enterprise customers would pay for it",
+        "owner": "PM"
+      },
+      {
+        "text": "Usage data is reliable in Databricks after the migration",
+        "owner": "TPM"
+      }
+    ],
+    "tickets": [
+      {
+        "id": "UA-0",
+        "project": "Usage alerts",
+        "area": "Idea",
+        "short": "Idea approved",
+        "title": "Idea: Usage alerts for enterprise customers. PM and TPM agree on scope and expected revenue.",
+        "priority": "major",
+        "uses": [],
+        "acceptance": "Decision recorded with revenue estimate and assumptions.",
+        "suggestion": "Use the decision card as the record."
+      },
+      {
+        "id": "UA-1",
+        "project": "Usage alerts",
+        "area": "Database",
+        "short": "Plan limits table",
+        "title": "Create plan_limits table (plan_id, metric, limit) and seed defaults for every plan",
+        "priority": "major",
+        "uses": [
+          {
+            "source": "accounts",
+            "columns": [
+              "plan_id"
+            ]
+          }
+        ],
+        "after": [
+          "UA-0"
+        ],
+        "acceptance": "Every plan has a limit for every billed metric.",
+        "suggestion": "Add a migration with plan_limits; seed from the current pricing page."
+      },
+      {
+        "id": "UA-2",
+        "project": "Usage alerts",
+        "area": "Data platform",
+        "short": "Databricks access",
+        "title": "Get read access to usage_events in Databricks and a scheduled job cluster",
+        "priority": "major",
+        "uses": [
+          {
+            "source": "usage_events",
+            "columns": [
+              "account_id",
+              "feature",
+              "quantity",
+              "ts"
+            ]
+          }
+        ],
+        "after": [
+          "UA-0"
+        ],
+        "acceptance": "Service account can read usage_events in Databricks.",
+        "suggestion": "Request access from the Data Platform team; MongoDB is being retired."
+      },
+      {
+        "id": "UA-3",
+        "project": "Usage alerts",
+        "area": "Data pipeline",
+        "short": "Daily usage job",
+        "title": "Daily job: sum usage_events per account and feature into usage_daily",
+        "priority": "major",
+        "uses": [
+          {
+            "source": "usage_events",
+            "columns": [
+              "account_id",
+              "feature",
+              "quantity",
+              "ts"
+            ]
+          }
+        ],
+        "after": [
+          "UA-2"
+        ],
+        "acceptance": "Daily totals match raw events within 0.1% for 7 days.",
+        "suggestion": "Build it on the Databricks copy of usage_events."
+      },
+      {
+        "id": "UA-4",
+        "project": "Usage alerts",
+        "area": "Backend",
+        "short": "Limit check service",
+        "title": "Service: after the daily job, compare usage_daily with plan_limits and record accounts over 80%",
+        "priority": "major",
+        "uses": [],
+        "after": [
+          "UA-1",
+          "UA-3"
+        ],
+        "acceptance": "Fires once per account and metric per billing period.",
+        "suggestion": "Store fired alerts in usage_alerts to avoid duplicates."
+      },
+      {
+        "id": "UA-5",
+        "project": "Usage alerts",
+        "area": "Backend",
+        "short": "Alert settings API",
+        "title": "API: GET and PUT /settings/usage-alerts (threshold %, recipients)",
+        "priority": "medium",
+        "uses": [
+          {
+            "source": "accounts",
+            "columns": [
+              "account_id",
+              "admin_email"
+            ]
+          }
+        ],
+        "after": [
+          "UA-0"
+        ],
+        "acceptance": "Only account admins can change settings; changes are audited.",
+        "suggestion": "Default recipients to admin_email; reuse the settings permission check."
+      },
+      {
+        "id": "UA-6",
+        "project": "Usage alerts",
+        "area": "Backend",
+        "short": "Send alert emails",
+        "title": "Send the alert email to the configured recipients through notification-service",
+        "priority": "medium",
+        "uses": [
+          {
+            "source": "notify_svc",
+            "columns": [
+              "POST /send"
+            ]
+          }
+        ],
+        "after": [
+          "UA-4",
+          "UA-5"
+        ],
+        "acceptance": "Email arrives within 15 minutes of the check.",
+        "suggestion": "Reuse the low-balance alert email template."
+      },
+      {
+        "id": "UA-7",
+        "project": "Usage alerts",
+        "area": "Frontend",
+        "short": "Alert settings page",
+        "title": "Settings page: usage alert section to set the threshold and recipients",
+        "priority": "low",
+        "uses": [],
+        "after": [
+          "UA-5"
+        ],
+        "acceptance": "Works with keyboard only; shows saved state.",
+        "suggestion": "Add a section to the existing notifications settings page."
+      },
+      {
+        "id": "UA-8",
+        "project": "Usage alerts",
+        "area": "STG",
+        "short": "Deploy to staging",
+        "title": "Deploy all changes to staging and run smoke tests",
+        "priority": "medium",
+        "uses": [],
+        "after": [
+          "UA-6",
+          "UA-7"
+        ],
+        "acceptance": "Smoke tests pass on staging.",
+        "suggestion": "Deploy behind a feature flag that is off by default."
+      },
+      {
+        "id": "UA-9",
+        "project": "Usage alerts",
+        "area": "QA",
+        "short": "QA sign-off",
+        "title": "QA on staging: run the test plan and regression suite, then sign off",
+        "priority": "medium",
+        "uses": [],
+        "after": [
+          "UA-8"
+        ],
+        "acceptance": "No open major bugs; QA sign-off recorded.",
+        "suggestion": "Write the test plan from each ticket’s acceptance criteria."
+      },
+      {
+        "id": "UA-10",
+        "project": "Usage alerts",
+        "area": "Prod",
+        "short": "Release to prod",
+        "title": "Release to production, turn on the feature flag, monitor for 24 hours",
+        "priority": "major",
+        "uses": [],
+        "after": [
+          "UA-9"
+        ],
+        "acceptance": "No error-rate increase in the 24 hours after release.",
+        "suggestion": "Roll out to 10% of accounts first."
+      }
+    ]
+  },
+  {
+    "id": "invoice-themes",
+    "title": "Custom color themes for invoice PDFs",
+    "pitch": "Let customers pick brand colors and a logo for the invoices we send on their behalf.",
+    "tags": [
+      "branding",
+      "invoices",
+      "cosmetic"
+    ],
+    "assumptions": [
+      {
+        "text": "Customers would pay extra for branded invoices",
+        "owner": "PM"
+      }
+    ],
+    "tickets": [
+      {
+        "id": "IT-0",
+        "project": "Invoice themes",
+        "area": "Idea",
+        "short": "Idea approved",
+        "title": "Idea: Custom color themes for invoice PDFs. PM and TPM agree on scope and expected revenue.",
+        "priority": "major",
+        "uses": [],
+        "acceptance": "Decision recorded with revenue estimate and assumptions.",
+        "suggestion": "Use the decision card as the record."
+      },
+      {
+        "id": "IT-1",
+        "project": "Invoice themes",
+        "area": "Database",
+        "short": "Theme columns",
+        "title": "Add brand_color and logo_url columns to accounts",
+        "priority": "medium",
+        "uses": [
+          {
+            "source": "accounts",
+            "columns": [
+              "account_id"
+            ]
+          }
+        ],
+        "after": [
+          "IT-0"
+        ],
+        "acceptance": "Migration runs with no downtime.",
+        "suggestion": "Nullable columns; no backfill needed."
+      },
+      {
+        "id": "IT-2",
+        "project": "Invoice themes",
+        "area": "Backend",
+        "short": "Themed PDF render",
+        "title": "Invoice PDF renderer reads the account theme",
+        "priority": "medium",
+        "uses": [
+          {
+            "source": "invoices",
+            "columns": [
+              "invoice_id",
+              "account_id"
+            ]
+          },
+          {
+            "source": "billing_svc",
+            "columns": [
+              "POST /invoices/render"
+            ]
+          }
+        ],
+        "after": [
+          "IT-1"
+        ],
+        "acceptance": "Rendered PDF matches the preview.",
+        "suggestion": "Pass theme tokens into the existing invoice template."
+      },
+      {
+        "id": "IT-3",
+        "project": "Invoice themes",
+        "area": "Frontend",
+        "short": "Theme picker",
+        "title": "Billing settings: color picker and logo upload with live invoice preview",
+        "priority": "low",
+        "uses": [],
+        "after": [
+          "IT-1"
+        ],
+        "acceptance": "Rejects colors with too little contrast.",
+        "suggestion": "Render the preview client-side with the same template."
+      },
+      {
+        "id": "IT-4",
+        "project": "Invoice themes",
+        "area": "STG",
+        "short": "Deploy to staging",
+        "title": "Deploy all changes to staging and run smoke tests",
+        "priority": "medium",
+        "uses": [],
+        "after": [
+          "IT-2",
+          "IT-3"
+        ],
+        "acceptance": "Smoke tests pass on staging.",
+        "suggestion": "Deploy behind a feature flag that is off by default."
+      },
+      {
+        "id": "IT-5",
+        "project": "Invoice themes",
+        "area": "QA",
+        "short": "QA sign-off",
+        "title": "QA on staging: run the test plan and regression suite, then sign off",
+        "priority": "medium",
+        "uses": [],
+        "after": [
+          "IT-4"
+        ],
+        "acceptance": "No open major bugs; QA sign-off recorded.",
+        "suggestion": "Write the test plan from each ticket’s acceptance criteria."
+      },
+      {
+        "id": "IT-6",
+        "project": "Invoice themes",
+        "area": "Prod",
+        "short": "Release to prod",
+        "title": "Release to production, turn on the feature flag, monitor for 24 hours",
+        "priority": "major",
+        "uses": [],
+        "after": [
+          "IT-5"
+        ],
+        "acceptance": "No error-rate increase in the 24 hours after release.",
+        "suggestion": "Roll out to 10% of accounts first."
+      }
+    ]
+  }
+]
