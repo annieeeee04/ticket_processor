@@ -109,7 +109,7 @@ All under `/api`. Reads are public in the demo; writes need a Cognito login.
 | GET | `/previews/{id}` | Status and URL |
 | GET | `/alerts` · POST `/alerts/{id}/approve` · `/alerts/{id}/hold` | Alert actions from the radar |
 | POST | `/slack/actions` | Slack button clicks; verifies Slack's request signature |
-| POST | `/sim/upstream/{action}` | Demo only: make an upstream change (as today) |
+| POST | `/sim/upstream/{action}` | Demo only: make one team's change (the Simulate tab). The path keeps its original name |
 | GET | `/events` | Activity log, newest first, 50 at a time. Filters: `q` (every word must appear in the text or kind), `since` / `until` (ISO times), `actor`. Paging: `before=<id>` for older entries, `after=<id>` for only what is new. `limit` up to 200 |
 
 ## Learning from tickets

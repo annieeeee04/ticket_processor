@@ -20,7 +20,7 @@ import { evaluateIdea, type Recommendation } from './evaluate';
 import { PRIORITY_COLOR, Radar, type Hit } from './Radar';
 import { analyzeImpact, diffSources, type Change, type Level } from './watcher';
 
-type Tab = 'console' | 'tickets' | 'upstream' | 'alerts' | 'details' | 'log';
+type Tab = 'console' | 'tickets' | 'alerts' | 'details' | 'log' | 'simulate';
 
 
 interface Alert {
@@ -362,10 +362,10 @@ export default function App({ initial, origin }: { initial: RadarData; origin: D
     return () => clearInterval(timer);
   }, []);
 
-  // ---- Upstream teams (simulated) ---------------------------------------
+  // ---- Simulated team changes (demo) -------------------------------------
   function makeUpstreamChange(actionId: string) {
     const action = UPSTREAM_ACTIONS.find((a) => a.id === actionId)!;
-    const said = `${action.team}: ${action.label}. (Simulation: downstream teams are not told.)`;
+    const said = `${action.team}: ${action.label}. (Simulated: the teams that read it are not told.)`;
     if (serverMode) {
       server
         .makeUpstreamChange(actionId)
@@ -589,8 +589,8 @@ export default function App({ initial, origin }: { initial: RadarData; origin: D
               ? 'Watcher · on the server schedule'
               : `${serverMode ? 'Server watcher' : 'Watcher'} · last scan ${lastScan} · next in ${countdown}s`}
           </span>
-          <button onClick={() => setTab('upstream')} disabled={serverReadOnly}>
-            Make an upstream change
+          <button onClick={() => setTab('simulate')} disabled={serverReadOnly} title="Demo: play one of the teams and change a table or service it owns">
+            Simulate a team’s change
           </button>
           <button className="ghost" onClick={reset}>
             Reset demo
@@ -648,14 +648,15 @@ export default function App({ initial, origin }: { initial: RadarData; origin: D
               [
                 ['console', 'Console'],
                 ['tickets', 'Tickets'],
-                ['upstream', 'Upstream'],
                 ['alerts', `Alerts${openCount ? ` (${openCount})` : ''}`],
                 ['details', 'Details'],
                 ['log', 'Activity log'],
+                ['simulate', 'Simulate'],
               ] as [Tab, string][]
             ).map(([id, label]) => (
-              <button key={id} className={tab === id ? 'active' : ''} onClick={() => setTab(id)}>
+              <button key={id} className={`${tab === id ? 'active' : ''} ${id === 'simulate' ? 'tab-demo' : ''}`} onClick={() => setTab(id)}>
                 {label}
+                {id === 'simulate' && <span className="demo-badge">demo</span>}
               </button>
             ))}
           </nav>
@@ -722,8 +723,8 @@ export default function App({ initial, origin }: { initial: RadarData; origin: D
             <TicketsView tickets={shownTickets} sources={sources} hits={hits} onSelect={select} filter={ticketFilter} onFilter={setTicketFilter} />
           )}
 
-          {tab === 'upstream' && (
-            <UpstreamView sources={sources} applied={applied} alerts={alerts} onChange={makeUpstreamChange} onOpenAlerts={() => setTab('alerts')} />
+          {tab === 'simulate' && (
+            <SimulateView sources={sources} applied={applied} alerts={alerts} onChange={makeUpstreamChange} onOpenAlerts={() => setTab('alerts')} />
           )}
 
           {tab === 'alerts' && <AlertsView alerts={alerts} tickets={tickets} sources={sources} onResolve={resolveAlert} />}
@@ -868,7 +869,7 @@ function TicketsView({
   );
 }
 
-function UpstreamView({
+function SimulateView({
   sources,
   applied,
   alerts,
@@ -881,49 +882,67 @@ function UpstreamView({
   onChange: (actionId: string) => void;
   onOpenAlerts: () => void;
 }) {
+  // One section per team that owns something or has a change to make.
+  const teams = [...new Set([...sources.map((src) => src.owner), ...UPSTREAM_ACTIONS.map((a) => a.team)])].filter((team) =>
+    UPSTREAM_ACTIONS.some((a) => a.team === team),
+  );
   return (
     <div>
-      <p className="muted">
-        You are the upstream teams here. Make a change; nobody tells the teams downstream. The watcher only compares each table with its last snapshot, so it has to find the change on its own.
-      </p>
-      <div className="actions">
-        {UPSTREAM_ACTIONS.map((a) => {
-          const state = applied[a.id];
-          const alert = state?.alertId ? alerts.find((x) => x.id === state.alertId) : undefined;
-          return (
-            <div key={a.id} className="card action">
-              <div className="decision-head">
-                <div>
-                  <div className="team">{a.team}</div>
-                  <strong>{a.label}</strong>
-                </div>
-                <button className={state ? '' : 'primary'} disabled={!!state} onClick={() => onChange(a.id)}>
-                  {state ? 'Changed' : 'Make change'}
-                </button>
-              </div>
-              <p className="muted">{a.description}</p>
-              {state && (
-                <p className="action-status">
-                  Changed at {state.at}.{' '}
-                  {alert ? (
-                    <>
-                      Watcher found it at {alert.detectedAt}
-                      {alert.latencySec !== null ? ` (${alert.latencySec}s later)` : ''}: {LEVEL_WORD[alert.level]}.{' '}
-                      {alert.level > 1 && (
-                        <button className="link" onClick={onOpenAlerts}>
-                          View alert
-                        </button>
-                      )}
-                    </>
-                  ) : (
-                    <span className="waiting">Waiting for the next scan…</span>
-                  )}
-                </p>
-              )}
-            </div>
-          );
-        })}
+      <div className="sim-intro">
+        <strong>This tab is a simulation.</strong> In a real company nobody presses these buttons: teams change the tables and services they own as
+        part of their normal work, and the watcher notices on its own by comparing each one with its last snapshot.
+        <ul>
+          <li>
+            <b>“Upstream” isn’t a role.</b> Whoever owns a table is upstream of every ticket that reads it, and downstream of whatever it reads
+            itself. Any team can be either.
+          </li>
+          <li>
+            Here you play one team at a time and make a change <b>without telling anyone</b>. Then watch which tickets are hit directly (red),
+            which come after them (yellow), and which alert or Slack message it triggers.
+          </li>
+        </ul>
       </div>
+      {teams.map((team) => (
+        <section key={team} className="team-block">
+          <h3 className="team-name">{team}</h3>
+          <p className="muted small">Owns {sources.filter((src) => src.owner === team).map((src) => src.name).join(', ') || 'nothing in the catalog'}</p>
+          <div className="actions">
+            {UPSTREAM_ACTIONS.filter((a) => a.team === team).map((a) => {
+              const state = applied[a.id];
+              const alert = state?.alertId ? alerts.find((x) => x.id === state.alertId) : undefined;
+              return (
+                <div key={a.id} className="card action">
+                  <div className="decision-head">
+                    <strong>{a.label}</strong>
+                    <button className={state ? '' : 'primary'} disabled={!!state} onClick={() => onChange(a.id)}>
+                      {state ? 'Changed' : 'Make change'}
+                    </button>
+                  </div>
+                  <p className="muted">{a.description}</p>
+                  {state && (
+                    <p className="action-status">
+                      Changed at {state.at}.{' '}
+                      {alert ? (
+                        <>
+                          Watcher found it at {alert.detectedAt}
+                          {alert.latencySec !== null ? ` (${alert.latencySec}s later)` : ''}: {LEVEL_WORD[alert.level]}.{' '}
+                          {alert.level > 1 && (
+                            <button className="link" onClick={onOpenAlerts}>
+                              View alert
+                            </button>
+                          )}
+                        </>
+                      ) : (
+                        <span className="waiting">Waiting for the next scan…</span>
+                      )}
+                    </p>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      ))}
 
       <h3>What the watcher sees now</h3>
       <table className="tickets">
@@ -962,7 +981,7 @@ function AlertsView({
   onResolve: (id: number, action: 'approve' | 'hold', via: 'radar' | 'slack') => void;
 }) {
   if (alerts.length === 0) {
-    return <p className="muted">No alerts yet. Open the Upstream tab and make a change; the watcher will find it within {SCAN_SECONDS} seconds.</p>;
+    return <p className="muted">No alerts yet. Open the Simulate tab and change something as one of the teams; the watcher will find it within {SCAN_SECONDS} seconds.</p>;
   }
   const ticket = (id: string) => tickets.find((t) => t.id === id);
   return (
@@ -1144,7 +1163,7 @@ function DetailsView({
           <dt>Agent suggestion</dt>
           <dd className={hit === 'direct' ? 'outdated' : ''}>
             {fixNotes[ticket.id] ?? ticket.suggestion}
-            {hit === 'direct' && <em> Outdated: upstream changed.</em>}
+            {hit === 'direct' && <em> Outdated: a table it reads changed.</em>}
           </dd>
         </dl>
       </div>

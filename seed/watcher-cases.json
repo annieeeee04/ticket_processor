@@ -105,5 +105,49 @@
         "fix": "Ask the Billing team when invoices will update again, and add a freshness check that fails the job when data is older than 1 day."
       }
     ]
+  },
+  {
+    "action": "version-send",
+    "changes": [
+      {
+        "change": {
+          "sourceId": "notify_svc",
+          "kind": "column_renamed",
+          "column": "POST /send",
+          "newColumn": "POST /v2/messages",
+          "summary": "notification-service.POST /send was renamed to POST /v2/messages"
+        },
+        "direct": [],
+        "downstream": [],
+        "level": 1,
+        "fix": "Replace POST /send with POST /v2/messages in every query that reads notification-service, then rerun the ticket's acceptance check."
+      }
+    ]
+  },
+  {
+    "action": "move-deploy-hook",
+    "changes": [
+      {
+        "change": {
+          "sourceId": "staging_env",
+          "kind": "column_renamed",
+          "column": "POST /deploy",
+          "newColumn": "POST /v2/deploy",
+          "summary": "staging-environment.POST /deploy was renamed to POST /v2/deploy"
+        },
+        "direct": [
+          "RR-4",
+          "CR-3"
+        ],
+        "downstream": [
+          "RR-5",
+          "CR-4",
+          "RR-6",
+          "CR-5"
+        ],
+        "level": 3,
+        "fix": "Replace POST /deploy with POST /v2/deploy in every query that reads staging-environment, then rerun the ticket's acceptance check."
+      }
+    ]
   }
 ]

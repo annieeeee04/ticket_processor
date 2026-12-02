@@ -69,9 +69,20 @@
       "id": "notify_svc",
       "name": "notification-service",
       "system": "Service",
-      "owner": "Platform team",
+      "owner": "Backend team",
       "columns": [
         "POST /send"
+      ],
+      "lastUpdatedDaysAgo": 0
+    },
+    {
+      "id": "staging_env",
+      "name": "staging-environment",
+      "system": "Service",
+      "owner": "DevOps team",
+      "columns": [
+        "POST /deploy",
+        "GET /health"
       ],
       "lastUpdatedDaysAgo": 0
     }
@@ -158,7 +169,14 @@
       "short": "Deploy to staging",
       "title": "Deploy all changes to staging and run smoke tests",
       "priority": "medium",
-      "uses": [],
+      "uses": [
+        {
+          "source": "staging_env",
+          "columns": [
+            "POST /deploy"
+          ]
+        }
+      ],
       "after": [
         "RR-3"
       ],
@@ -262,7 +280,14 @@
       "short": "Deploy to staging",
       "title": "Deploy all changes to staging and run smoke tests",
       "priority": "medium",
-      "uses": [],
+      "uses": [
+        {
+          "source": "staging_env",
+          "columns": [
+            "POST /deploy"
+          ]
+        }
+      ],
       "after": [
         "CR-2"
       ],
