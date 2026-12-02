@@ -256,3 +256,4 @@ button.link { background: none; border: none; padding: 0; color: #b6a4ff; text-d
 }
 .new-idea input:focus, .new-idea textarea:focus { outline: 2px solid var(--accent); outline-offset: 0; }
 .form-error { color: #f87171; font-size: 13px; }
+.evidence td.days { white-space: nowrap; font-variant-numeric: tabular-nums; }

@@ -22,6 +22,7 @@ from app.db import get_engine
 from app.ideas import seed_ideas
 from app.tables import (
     past_projects,
+    past_tickets,
     projects,
     source_columns,
     sources,
@@ -29,12 +30,13 @@ from app.tables import (
     ticket_reads,
     tickets,
 )
+from app.ticket_history import generate as generate_ticket_history
 
 SEED_FILE = REPO_ROOT / "seed" / "demo.json"
 SEEDED_TABLES = (
     "events, decisions, evaluations, assumptions, ideas, "
     "alerts, catalog_snapshots, sim_actions, "
-    "ticket_reads, ticket_dependencies, tickets, projects, source_columns, sources, past_projects"
+    "ticket_reads, ticket_dependencies, tickets, projects, source_columns, sources, past_projects, past_tickets"
 )
 
 
@@ -44,6 +46,31 @@ class SeedRefused(Exception):
 
 def load_seed(path: Path = SEED_FILE) -> dict[str, Any]:
     return json.loads(path.read_text())
+
+
+def seed_ticket_history(conn: Connection) -> int:
+    """Finished tickets the effort model learns from (fictional, generated deterministically)."""
+    finished = generate_ticket_history()
+    conn.execute(
+        insert(past_tickets),
+        [
+            {
+                "id": t["id"],
+                "project": t["project"],
+                "area": t["area"],
+                "priority": t["priority"],
+                "team": t["team"],
+                "title": t["title"],
+                "columns_read": t["columnsRead"],
+                "sources_read": t["sourcesRead"],
+                "reads_migrating": t["readsMigrating"],
+                "after_count": t["after"],
+                "actual_days": t["actualDays"],
+            }
+            for t in finished
+        ],
+    )
+    return len(finished)
 
 
 def seed(conn: Connection, data: dict[str, Any], reset: bool = False) -> dict[str, int]:
@@ -120,6 +147,8 @@ def seed(conn: Connection, data: dict[str, Any], reset: bool = False) -> dict[st
             )
         )
 
+    finished = seed_ticket_history(conn)
+
     # The watcher's baseline: its first scan compares against this catalog.
     take_snapshot(conn)
     idea_count = seed_ideas(conn)
@@ -135,6 +164,7 @@ def seed(conn: Connection, data: dict[str, Any], reset: bool = False) -> dict[st
         "sources": len(data["sources"]),
         "tickets": len(data["tickets"]),
         "past_projects": len(data["history"]),
+        "past_tickets": finished,
         "ideas": idea_count,
     }
 

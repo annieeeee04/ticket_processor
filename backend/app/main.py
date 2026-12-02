@@ -7,7 +7,7 @@ from urllib.parse import parse_qs
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 from mangum import Mangum
-from sqlalchemy import Connection, Engine, text
+from sqlalchemy import Connection, Engine, select, text
 from sqlalchemy.exc import SQLAlchemyError
 
 from app import alerting, drafting, events, ideas, jobs, queries, slack
@@ -23,6 +23,7 @@ from app.schemas import (
     EventOut,
     HealthOut,
     IdeaOut,
+    ModelOut,
     NewIdeaIn,
     RadarOut,
     ResolveIn,
@@ -31,6 +32,7 @@ from app.schemas import (
     UpstreamActionOut,
 )
 from app.seed import load_seed, seed
+from app.tables import model_versions
 
 app = FastAPI(
     title="Ticket Radar API",
@@ -230,6 +232,22 @@ def draft_idea(idea_id: str, engine: Annotated[Engine, Depends(engine_dep)]):
 def claude_budget(conn: Conn):
     """Whether drafting is on, which model, and this month's spend against the cap."""
     return BudgetOut(**drafting.budget(conn))
+
+
+@api.get("/models", response_model=list[ModelOut])
+def list_models(conn: Conn):
+    """Trained models, newest first, with their held-out results. The newest promoted one is used."""
+    rows = conn.execute(
+        select(
+            model_versions.c.version,
+            model_versions.c.name,
+            model_versions.c.trained_at,
+            model_versions.c.rows,
+            model_versions.c.promoted,
+            model_versions.c.metrics,
+        ).order_by(model_versions.c.id.desc())
+    ).all()
+    return [ModelOut(**r._mapping) for r in rows]
 
 
 @api.get("/events", response_model=list[EventOut], response_model_exclude_none=True)

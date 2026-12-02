@@ -4,6 +4,7 @@ Milestone 1: tables, tickets, dependencies and past projects.
 Milestone 2: catalog snapshots, alerts and the simulated upstream changes.
 Milestone 3: ideas, assumptions, evaluations, decisions and the activity log.
 Milestone 4: Claude usage, metered against a monthly budget.
+Milestone 5: finished-ticket history and the model registry.
 Alembic migrations in backend/migrations are generated from this metadata (docs/BACKEND.md).
 """
 
@@ -245,7 +246,9 @@ evaluations = Table(
     Column("model_version", Text, nullable=False),
     Column("revenue_low", Integer),
     Column("revenue_high", Integer),
-    Column("weeks", Integer),
+    Column("weeks", Numeric(5, 1)),  # P50 when the effort model is used
+    Column("weeks_p90", Numeric(5, 1)),
+    Column("effort", JSONB),  # per-ticket P50/P90 days from the effort model
     Column("feasibility", Text, nullable=False),
     Column("recommendation", Text, nullable=False),
     Column("reason", Text, nullable=False),
@@ -305,4 +308,41 @@ llm_usage = Table(
     Column("input_tokens", Integer, nullable=False),
     Column("output_tokens", Integer, nullable=False),
     Column("cost_usd", Numeric(10, 5), nullable=False),
+)
+
+# ── Milestone 5: learning from finished tickets ─────────────────────────────────
+
+past_tickets = Table(
+    "past_tickets",
+    metadata,
+    Column("id", Text, primary_key=True),  # e.g. P-042-3
+    Column("project", Text, nullable=False, index=True),  # held-out evaluation splits by project
+    Column("area", Text, nullable=False),
+    Column("priority", Text, nullable=False),
+    Column("team", Text, nullable=False),
+    Column("title", Text, nullable=False),
+    Column("columns_read", Integer, nullable=False),
+    Column("sources_read", Integer, nullable=False),
+    Column("reads_migrating", Boolean, nullable=False),
+    Column("after_count", Integer, nullable=False),
+    Column("actual_days", Numeric(5, 1), nullable=False),
+    CheckConstraint(_in("area", AREAS), name="area"),
+    CheckConstraint(_in("priority", PRIORITIES), name="priority"),
+    CheckConstraint("actual_days > 0", name="positive"),
+)
+
+# A small model registry. The effort model's trees are stored here as JSON (tens of kB), so the
+# API needs no model file or ML library. Not cleared by demo reset: retraining is its own step.
+model_versions = Table(
+    "model_versions",
+    metadata,
+    Column("id", Integer, Identity(), primary_key=True),
+    Column("name", Text, nullable=False),  # e.g. effort
+    Column("version", Text, nullable=False),  # e.g. effort-gbr-20261201-1
+    Column("trained_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+    Column("rows", Integer, nullable=False),  # training rows
+    Column("metrics", JSONB, nullable=False),  # held-out results, model vs baseline
+    Column("promoted", Boolean, nullable=False),  # beat the baseline, so it is used
+    Column("model", JSONB, nullable=False),
+    UniqueConstraint("version"),
 )

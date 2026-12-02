@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import type { ClaudeBudget } from './api';
+import type { ClaudeBudget, ServerEffort } from './api';
 import { AREA_SHORT, type HistoricalProject, type Idea, type Source } from './data';
 import { evaluateIdea, formatUsd, MIN_ANNUAL_REVENUE, type Recommendation } from './evaluate';
 
@@ -13,6 +13,8 @@ interface Props {
   decision?: Decision;
   onToggleAssumption: (index: number) => void;
   onDecide: (decision: Decision, recommendation: Recommendation) => void;
+  /** Only with the backend: the effort model's P50 / P90 estimate for this idea's tickets. */
+  effort?: ServerEffort;
   /** Only with the backend: Claude drafts the build tickets. */
   claude?: { budget: ClaudeBudget; onDraft: () => Promise<void> };
 }
@@ -73,8 +75,9 @@ const DECISION_LABEL: Record<Decision, string> = {
   pass: 'Passed — kept on record',
 };
 
-export function DecisionCard({ idea, history, sources, confirmed, decision, onToggleAssumption, onDecide, claude }: Props) {
-  const ev = evaluateIdea(idea, history, sources, confirmed);
+export function DecisionCard({ idea, history, sources, confirmed, decision, onToggleAssumption, onDecide, claude, effort }: Props) {
+  const ev = evaluateIdea(idea, history, sources, confirmed, effort);
+  const ticketDays = new Map(effort?.tickets.map((t) => [t.id, t]));
   const finished = decision === 'go' || decision === 'pass';
   const ticketCount = idea.tickets.length;
 
@@ -93,7 +96,7 @@ export function DecisionCard({ idea, history, sources, confirmed, decision, onTo
             {ev.revenue ? `${formatUsd(ev.revenue.low)}–${formatUsd(ev.revenue.high)}` : '—'}
           </div>
           <div className="tile-note">
-            {ev.similar.length} similar past project{ev.similar.length === 1 ? '' : 's'} · bar is {formatUsd(MIN_ANNUAL_REVENUE)}
+            Weighted by similarity across {ev.similar.length} past project{ev.similar.length === 1 ? '' : 's'} · bar is {formatUsd(MIN_ANNUAL_REVENUE)}
           </div>
         </div>
         <div className="tile">
@@ -110,8 +113,17 @@ export function DecisionCard({ idea, history, sources, confirmed, decision, onTo
         </div>
         <div className="tile">
           <div className="tile-label">Estimated effort</div>
-          <div className="tile-value">{ev.weeks ? `${ev.weeks} weeks` : '—'}</div>
+          <div className="tile-value">
+            {ev.weeks === null ? '—' : ev.weeksP90 !== null && ev.weeksP90 > ev.weeks ? `${ev.weeks}–${ev.weeksP90} weeks` : `${ev.weeks} weeks`}
+          </div>
           <div className="tile-note">
+            {effort ? (
+              <span title={`Critical path through the tickets. Model ${effort.model}, trained on finished tickets.`}>
+                Likely–cautious (P50–P90) from the effort model ·{' '}
+              </span>
+            ) : (
+              'Average of similar projects · '
+            )}
             {ticketCount} {decision === 'go' ? 'tickets published' : decision === 'pass' ? 'tickets, not created' : 'draft tickets on the radar'}
           </div>
         </div>
@@ -154,6 +166,7 @@ export function DecisionCard({ idea, history, sources, confirmed, decision, onTo
               <th>Area</th>
               <th>What to do</th>
               <th>After</th>
+              {effort && <th title="Predicted working days: likely (P50) – cautious (P90)">Days</th>}
             </tr>
           </thead>
           <tbody>
@@ -165,6 +178,9 @@ export function DecisionCard({ idea, history, sources, confirmed, decision, onTo
                 </td>
                 <td>{t.title}</td>
                 <td>{t.after?.join(', ') ?? '—'}</td>
+                {effort && (
+                  <td className="days">{ticketDays.has(t.id) ? `${ticketDays.get(t.id)!.p50Days}–${ticketDays.get(t.id)!.p90Days}` : '—'}</td>
+                )}
               </tr>
             ))}
           </tbody>

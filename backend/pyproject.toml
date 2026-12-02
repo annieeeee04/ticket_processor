@@ -21,9 +21,15 @@ dev = [
     "ruff>=0.17.6",
     "uvicorn>=0.55.0",
 ]
+train = [
+    "scikit-learn>=1.9.1",
+]
 
 [tool.uv]
 package = false
+# Locally and in CI everything is installed. The Lambda build will use --no-default-groups:
+# the API predicts from stored trees and needs no scikit-learn.
+default-groups = ["dev", "train"]
 
 [tool.ruff]
 line-length = 110

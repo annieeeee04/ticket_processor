@@ -4,15 +4,19 @@ A port of src/evaluate.ts (the rules the decision card uses today). Both are tes
 seed/evaluate-cases.json, so the card in the browser and the evaluation the server stores
 always agree. Data uses the camelCase dict shapes of the API and seed files.
 
-Stage 1 of docs/BACKEND.md (text-embedding similarity) will replace the tag overlap here.
+Revenue (stage 3 of docs/BACKEND.md) is a similarity-weighted range over the similar shipped
+projects, widened when they disagree or are few. Effort comes from the past projects' weeks,
+unless the server passes the effort model's P50 / P90 weeks for the idea's tickets (stage 2).
+Stage 1 (text-embedding similarity) will replace the tag overlap here.
 """
 
 import math
 from typing import Any
 
-MODEL_VERSION = "rules-v1"  # stored with each evaluation, so an estimate can be explained later
+MODEL_VERSION = "rules-v2"  # stored with each evaluation, so an estimate can be explained later
 MIN_ANNUAL_REVENUE = 50_000  # ideas whose best case earns less per year are recommended to pass
 SIMILARITY_THRESHOLD = 0.25
+FEW_MARGIN = 0.25  # one project alone gets ±25% on top of the spread; three equal ones about ±14%
 LEVELS = ("High", "Medium", "Low")
 
 
@@ -32,9 +36,40 @@ def format_usd(n: int) -> str:
     return f"${js_round(n / 1000)}k" if n >= 1000 else f"${n}"
 
 
+def _plain_sum(values: list[float]) -> float:
+    """Left-to-right float addition, like JavaScript's reduce. (Python 3.12's sum() compensates
+    rounding error, which can differ from JavaScript in the last bit.)"""
+    total = 0.0
+    for v in values:
+        total += v
+    return total
+
+
+def revenue_range(similar: list[dict[str, Any]]) -> dict[str, int]:
+    """Similarity-weighted mean, ± the weighted spread plus a margin that grows as fewer projects count.
+
+    Kept in step with src/evaluate.ts: same order of operations, so both give identical numbers.
+    """
+    w = [s["score"] for s in similar]
+    r = [s["project"]["annualRevenue"] for s in similar]
+    total = _plain_sum(w)
+    mean = _plain_sum([wi * ri for wi, ri in zip(w, r, strict=True)]) / total
+    spread = math.sqrt(
+        _plain_sum([wi * ((ri - mean) * (ri - mean)) for wi, ri in zip(w, r, strict=True)]) / total
+    )
+    effective_n = (total * total) / _plain_sum([wi * wi for wi in w])
+    half = spread + (mean * FEW_MARGIN) / math.sqrt(effective_n)
+    return {"low": js_round(max(0, mean - half) / 1000) * 1000, "high": js_round((mean + half) / 1000) * 1000}
+
+
 def evaluate_idea(
-    idea: dict[str, Any], history: list[dict[str, Any]], sources: list[dict[str, Any]], confirmed: list[bool]
+    idea: dict[str, Any],
+    history: list[dict[str, Any]],
+    sources: list[dict[str, Any]],
+    confirmed: list[bool],
+    effort: dict[str, float] | None = None,
 ) -> dict[str, Any]:
+    """`effort`: the effort model's {"p50Weeks", "p90Weeks"} for this idea's tickets, when the server has one."""
     scored = sorted(
         (
             {"project": p, "score": jaccard(idea["tags"], p["tags"])}
@@ -76,7 +111,8 @@ def evaluate_idea(
         return {
             "similar": shipped,
             "revenue": None,
-            "weeks": None,
+            "weeks": effort["p50Weeks"] if effort else None,
+            "weeksP90": effort["p90Weeks"] if effort else None,
             "feasibility": feasibility,
             "risks": risks,
             "recommendation": "insufficient",
@@ -84,16 +120,17 @@ def evaluate_idea(
             "before an estimate is useful.",
         }
 
-    revenues = [s["project"]["annualRevenue"] for s in shipped]
-    revenue = {"low": min(revenues), "high": max(revenues)}
-    weeks = js_round(sum(s["project"]["weeks"] for s in shipped) / len(shipped))
+    revenue = revenue_range(shipped)
+    weeks = (
+        effort["p50Weeks"] if effort else js_round(sum(s["project"]["weeks"] for s in shipped) / len(shipped))
+    )
     unconfirmed = [a for i, a in enumerate(idea["assumptions"]) if not (i < len(confirmed) and confirmed[i])]
 
     if revenue["high"] < MIN_ANNUAL_REVENUE:
         recommendation = "pass"
         reason = (
-            f"Similar projects earned {format_usd(revenue['low'])}–{format_usd(revenue['high'])} a year, "
-            f"below the {format_usd(MIN_ANNUAL_REVENUE)} bar for about {weeks} engineering weeks."
+            f"Similar projects point to {format_usd(revenue['low'])}–{format_usd(revenue['high'])} a year, "
+            f"below the {format_usd(MIN_ANNUAL_REVENUE)} bar for about {weeks:g} engineering weeks."
         )
     elif feasibility == "Low":
         recommendation = "validate"
@@ -113,6 +150,7 @@ def evaluate_idea(
         "similar": shipped,
         "revenue": revenue,
         "weeks": weeks,
+        "weeksP90": effort["p90Weeks"] if effort else None,
         "feasibility": feasibility,
         "risks": risks,
         "recommendation": recommendation,
