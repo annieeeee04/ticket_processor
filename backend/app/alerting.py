@@ -6,12 +6,12 @@ from datetime import timedelta
 from sqlalchemy import Connection, func, insert, select, text, update
 
 from app import events, queries
-from app.config import REPO_ROOT
+from app.config import SEED_DIR
 from app.schemas import AlertOut, UpstreamActionOut
 from app.tables import alerts, catalog_snapshots, sim_actions, source_columns, sources, tickets
 from app.watcher import analyze_impact, diff_sources
 
-UPSTREAM_ACTIONS = {a["id"]: a for a in json.loads((REPO_ROOT / "seed" / "upstream.json").read_text())}
+UPSTREAM_ACTIONS = {a["id"]: a for a in json.loads((SEED_DIR / "upstream.json").read_text())}
 
 # Two scans at once (the schedule and a browser tab) must not both diff the same snapshot.
 SCAN_LOCK_KEY = 4815162342

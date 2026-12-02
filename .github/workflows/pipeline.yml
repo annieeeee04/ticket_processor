@@ -130,6 +130,25 @@ jobs:
         env:
           DATABASE_URL: ${{ env.TEST_DATABASE_URL }}
         run: uv run alembic upgrade head && uv run alembic check
+      - name: Lambda package runs in the real Lambda runtime
+        # Builds the release package and calls it inside AWS's Python 3.12 Lambda image (with its
+        # runtime interface emulator), against the test database: migrate, then GET /api/health.
+        run: |
+          set -euo pipefail
+          python3 scripts/build_lambda.py --version 0.0.0-ci --commit "$GITHUB_SHA"
+          mkdir -p /tmp/task && unzip -q dist/lambda.zip -d /tmp/task
+          docker run -d --name lambda --network host -v /tmp/task:/var/task:ro \
+            -e DATABASE_URL="$TEST_DATABASE_URL" public.ecr.aws/lambda/python:3.12 index.handler
+          invoke() { curl -sS --retry 10 --retry-connrefused --retry-delay 1 -XPOST \
+            http://localhost:8080/2015-03-31/functions/function/invocations -d "$1"; }
+          migrate="$(invoke '{"task": "migrate"}')"; echo "migrate: $migrate"
+          echo "$migrate" | jq -e '.migration and (.errorMessage | not)' > /dev/null
+          event='{"version":"2.0","routeKey":"$default","rawPath":"/api/health","rawQueryString":"","headers":{"host":"ci"},"requestContext":{"http":{"method":"GET","path":"/api/health","protocol":"HTTP/1.1","sourceIp":"127.0.0.1","userAgent":"ci"},"stage":"$default"},"isBase64Encoded":false}'
+          health="$(invoke "$event")"; echo "health: $health"
+          echo "$health" | jq -e '.statusCode == 200 and (.body | fromjson | .database == "ok" and .version == "0.0.0-ci")' > /dev/null
+      - name: Lambda logs
+        if: failure()
+        run: docker logs lambda || true
 
   docker:
     name: Docker image builds
@@ -189,6 +208,7 @@ jobs:
       S3_BUCKET: ${{ vars.S3_BUCKET }}
       CLOUDFRONT_DISTRIBUTION_ID: ${{ vars.CLOUDFRONT_DISTRIBUTION_ID }}
       SITE_URL: ${{ vars.SITE_URL }}
+      API_FUNCTION_NAME: ${{ vars.API_FUNCTION_NAME }} # empty until the backend is set up: frontend only
     steps:
       - name: Work out the version
         id: v
@@ -238,6 +258,42 @@ jobs:
         with:
           role-to-assume: ${{ vars.AWS_ROLE_ARN }}
           aws-region: ${{ vars.AWS_REGION }}
+
+      # ── Backend: before the frontend, so the new page finds the new API ──────────
+      - name: Backend in this version?
+        id: api
+        run: |
+          if [[ -z "$API_FUNCTION_NAME" ]]; then
+            echo "API_FUNCTION_NAME is not set: deploying the frontend only." >> "$GITHUB_STEP_SUMMARY"
+            echo "deploy=false" >> "$GITHUB_OUTPUT"
+          elif [[ ! -f backend/scripts/build_lambda.py ]]; then
+            echo "::warning::This version predates the backend deploy; leaving the API as it is."
+            echo "deploy=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "deploy=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: astral-sh/setup-uv@v5
+        if: steps.api.outputs.deploy == 'true'
+      - name: Build the Lambda package
+        if: steps.api.outputs.deploy == 'true'
+        run: python3 backend/scripts/build_lambda.py --version "${{ steps.v.outputs.version }}" --commit "$(git rev-parse HEAD)"
+      - name: Upload the API code
+        if: steps.api.outputs.deploy == 'true'
+        run: |
+          set -euo pipefail
+          aws lambda update-function-code --function-name "$API_FUNCTION_NAME" \
+            --zip-file fileb://backend/dist/lambda.zip --query CodeSize --output text
+          aws lambda wait function-updated-v2 --function-name "$API_FUNCTION_NAME"
+      - name: Migrate the database (and load the demo data the first time)
+        if: steps.api.outputs.deploy == 'true'
+        run: |
+          set -euo pipefail
+          aws lambda invoke --function-name "$API_FUNCTION_NAME" --cli-binary-format raw-in-base64-out \
+            --payload '{"task": "migrate"}' --query FunctionError --output text migrate.json > error.txt
+          { echo '### Database'; echo '```'; cat migrate.json; echo; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          if [[ "$(cat error.txt)" != "None" ]]; then
+            echo "::error::Migration failed: $(cat migrate.json)"; exit 1
+          fi
 
       - name: Upload to S3
         run: |
@@ -297,6 +353,30 @@ jobs:
           [[ "$status" == "ok" ]] || { echo "::error::$SITE_URL/health.json is not ok"; exit 1; }
           if [[ -n "$want" && "$live" != "$want" ]]; then
             echo "::error::Production runs $live, expected $want"; exit 1
+          fi
+      - name: Check /api/health
+        if: vars.API_FUNCTION_NAME != '' && env.SITE_URL != ''
+        run: |
+          set -uo pipefail
+          if [[ -n "$DEPLOYED" ]]; then want="$DEPLOYED"; attempts=8; else want=""; attempts=3; fi
+          for i in $(seq 1 "$attempts"); do   # the first call may wake Lambda and Neon
+            body="$(curl -sS --max-time 25 "$SITE_URL/api/health" || true)"
+            status="$(echo "$body" | jq -r '.status // empty' 2>/dev/null)"
+            version="$(echo "$body" | jq -r '.version // empty' 2>/dev/null)"
+            database="$(echo "$body" | jq -r '.database // empty' 2>/dev/null)"
+            if [[ "$status" == "ok" && ( -z "$want" || "$version" == "$want" ) ]]; then break; fi
+            [[ "$i" -lt "$attempts" ]] && sleep 10
+          done
+          {
+            echo "| API check | Result |"
+            echo "| --- | --- |"
+            echo "| Status | ${status:-unreachable} |"
+            echo "| Database | ${database:-unknown} |"
+            echo "| Version | ${version:-unknown} |"
+          } >> "$GITHUB_STEP_SUMMARY"
+          [[ "$status" == "ok" ]] || { echo "::error::$SITE_URL/api/health is not ok: $body"; exit 1; }
+          if [[ -n "$want" && "$version" != "$want" ]]; then
+            echo "::error::The API runs $version, expected $want"; exit 1
           fi
 
   # ── 5. Publish ───────────────────────────────────────────────────────────────

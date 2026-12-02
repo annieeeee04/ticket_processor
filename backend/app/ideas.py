@@ -7,7 +7,7 @@ from typing import Any
 from sqlalchemy import Connection, func, insert, select, update
 
 from app import effort, events, queries
-from app.config import REPO_ROOT
+from app.config import SEED_DIR
 from app.evaluate import MODEL_VERSION, evaluate_idea
 from app.schemas import AssumptionOut, EvaluationOut, IdeaOut
 from app.tables import (
@@ -21,7 +21,7 @@ from app.tables import (
     tickets,
 )
 
-IDEAS_FILE = REPO_ROOT / "seed" / "ideas.json"
+IDEAS_FILE = SEED_DIR / "ideas.json"
 REC_WORD = {
     "go": "Go",
     "validate": "Validate first",
