@@ -17,6 +17,8 @@ interface Props {
   effort?: ServerEffort;
   /** The effort model in use and how it scored on held-out projects. */
   effortModel?: ServerModel;
+  /** Shown in the side panel: pops the card out into its own window. */
+  onExpand?: () => void;
   /** Only with the backend: Claude drafts the build tickets. */
   claude?: { budget: ClaudeBudget; onDraft: () => Promise<void> };
 }
@@ -70,6 +72,21 @@ const REC_LABEL: Record<Recommendation, string> = {
   pass: 'Recommend: Pass',
   insufficient: 'Not enough information',
 };
+
+const DECISION_HELP: Record<Decision, string> = {
+  go: 'Approve: the planned tickets are published for the teams, with implementation suggestions.',
+  validate: 'Not yet: ask the owners to confirm the assumptions first. Tickets stay drafts.',
+  pass: 'Don’t build it. The idea and its evaluation are kept for comparing future ideas.',
+};
+
+/** A small ⓘ that explains a number in plain words (hover, focus or tap). */
+export function Info({ text }: { text: string }) {
+  return (
+    <span className="info" tabIndex={0} role="note" aria-label={text} data-tip={text}>
+      i
+    </span>
+  );
+}
 
 const DECISION_LABEL: Record<Decision, string> = {
   go: 'Approved — tickets sent to agents',
@@ -142,98 +159,154 @@ function ModelAccuracy({ model }: { model: ServerModel }) {
   );
 }
 
-export function DecisionCard({ idea, history, sources, confirmed, decision, onToggleAssumption, onDecide, claude, effort, effortModel }: Props) {
+export function DecisionCard({ idea, history, sources, confirmed, decision, onToggleAssumption, onDecide, claude, effort, effortModel, onExpand }: Props) {
   const ev = evaluateIdea(idea, history, sources, confirmed, effort);
   const ticketDays = new Map(effort?.tickets.map((t) => [t.id, t]));
   const finished = decision === 'go' || decision === 'pass';
   const ticketCount = idea.tickets.length;
 
+  const revenueText = ev.revenue ? `${formatUsd(ev.revenue.low)} – ${formatUsd(ev.revenue.high)}` : 'Not enough history';
+  const clearsBar = ev.revenue ? ev.revenue.high >= MIN_ANNUAL_REVENUE : null;
+  const weeksText =
+    ev.weeks === null ? '—' : ev.weeksP90 !== null && ev.weeksP90 > ev.weeks ? `${ev.weeks}–${ev.weeksP90} weeks` : `${ev.weeks} weeks`;
+
   return (
     <div className="card decision">
       <div className="decision-head">
         <h2>{idea.title}</h2>
-        <span className={`rec rec-${ev.recommendation}`}>{REC_LABEL[ev.recommendation]}</span>
+        <div className="decision-actions">
+          <span className={`rec rec-${ev.recommendation}`}>{REC_LABEL[ev.recommendation]}</span>
+          {onExpand && (
+            <button className="expand ghost" onClick={onExpand} title="Open in a larger window" aria-label="Open in a larger window">
+              ⤢
+            </button>
+          )}
+        </div>
       </div>
-      <p className="muted">{idea.pitch}</p>
+      <p className="muted pitch">{idea.pitch}</p>
 
-      <div className="tiles">
+      {/* The number the decision turns on, on its own. */}
+      <div className={`hero ${clearsBar === null ? '' : clearsBar ? 'hero-ok' : 'hero-low'}`}>
+        <div className="hero-label">
+          Predicted annual revenue
+          <Info text="What similar past projects earn per year once shipped, weighted toward the most similar ones. A range, not a promise: it widens when those projects disagree or there are few of them. Revenue, not profit." />
+        </div>
+        <div className="hero-value">{revenueText}</div>
+        <div className="hero-note">
+          {ev.revenue ? (
+            <>
+              From {ev.similar.length} similar past project{ev.similar.length === 1 ? '' : 's'}.{' '}
+              {clearsBar ? 'Clears' : 'Below'} the {formatUsd(MIN_ANNUAL_REVENUE)}/year bar for going ahead.
+            </>
+          ) : (
+            'Fewer than 2 similar shipped projects, so no range yet. Add customer demand data.'
+          )}
+        </div>
+      </div>
+
+      <div className="tiles tiles-2">
         <div className="tile">
-          <div className="tile-label">Estimated annual revenue</div>
-          <div className="tile-value">
-            {ev.revenue ? `${formatUsd(ev.revenue.low)}–${formatUsd(ev.revenue.high)}` : '—'}
+          <div className="tile-label">
+            How long it takes
+            <Info
+              text={
+                effort
+                  ? 'Likely – cautious: the longest chain of tickets that must happen one after another, using each ticket’s predicted days. Most projects finish near the first number; few go past the second.'
+                  : 'The average length of similar past projects. With the backend running, a model trained on finished tickets estimates it instead.'
+              }
+            />
           </div>
-          <div className="tile-note">
-            Weighted by similarity across {ev.similar.length} past project{ev.similar.length === 1 ? '' : 's'} · bar is {formatUsd(MIN_ANNUAL_REVENUE)}
-          </div>
+          <div className="tile-value">{weeksText}</div>
+          <div className="tile-note">{effort ? 'Learned from 1,800 finished tickets' : 'Average of similar projects'}</div>
         </div>
         <div className="tile">
-          <div className="tile-label">Technical feasibility</div>
+          <div className="tile-label">
+            Technical risk
+            <Info text="High feasibility means nothing in the way. It drops when a table the plan reads is being migrated, a column it needs has disappeared, or a similar project was cancelled." />
+          </div>
           <div className="tile-value">
-            {ev.feasibility}
+            {ev.feasibility} feasibility
             <span className={`meter meter-${ev.feasibility.toLowerCase()}`}>
               <i />
               <i />
               <i />
             </span>
           </div>
-          <div className="tile-note">{ev.risks.length} risk{ev.risks.length === 1 ? '' : 's'} found</div>
-        </div>
-        <div className="tile">
-          <div className="tile-label">Estimated effort</div>
-          <div className="tile-value">
-            {ev.weeks === null ? '—' : ev.weeksP90 !== null && ev.weeksP90 > ev.weeks ? `${ev.weeks}–${ev.weeksP90} weeks` : `${ev.weeks} weeks`}
-          </div>
-          <div className="tile-note">
-            {effort ? (
-              <span title={`Critical path through the tickets. Model ${effort.model}, trained on finished tickets.`}>
-                Likely–cautious (P50–P90) from the effort model ·{' '}
-              </span>
-            ) : (
-              'Average of similar projects · '
-            )}
-            {ticketCount} {decision === 'go' ? 'tickets published' : decision === 'pass' ? 'tickets, not created' : 'draft tickets on the radar'}
-          </div>
+          <div className="tile-note">{ev.risks.length ? `${ev.risks.length} risk${ev.risks.length === 1 ? '' : 's'} below` : 'No risks found'}</div>
         </div>
       </div>
 
-      <p className="reason">{ev.reason}</p>
-
-      <h3>Assumptions to confirm</h3>
-      <ul className="assumptions">
-        {idea.assumptions.map((a, i) => (
-          <li key={a.text}>
-            <label>
-              <input type="checkbox" checked={!!confirmed[i]} disabled={finished} onChange={() => onToggleAssumption(i)} />
-              <span>{a.text}</span>
-            </label>
-            <span className={`owner ${confirmed[i] ? 'ok' : ''}`}>{confirmed[i] ? `Confirmed by ${a.owner}` : `${a.owner} to confirm`}</span>
-          </li>
-        ))}
-      </ul>
+      <p className={`reason reason-${ev.recommendation}`}>
+        <strong>{REC_LABEL[ev.recommendation]}.</strong> {ev.reason}
+      </p>
 
       {ev.risks.length > 0 && (
-        <>
+        <div className="section">
           <h3>Risks</h3>
           <ul className="plain">
             {ev.risks.map((r) => (
               <li key={r}>{r}</li>
             ))}
           </ul>
+        </div>
+      )}
+
+      {idea.assumptions.length > 0 && (
+        <div className="section">
+          <h3>
+            Before deciding, confirm
+            <Info text="What has to be true for the revenue to happen. The owner ticks it once checked; the recommendation stays “Validate first” until all are confirmed." />
+          </h3>
+          <ul className="assumptions">
+            {idea.assumptions.map((a, i) => (
+              <li key={a.text}>
+                <label>
+                  <input type="checkbox" checked={!!confirmed[i]} disabled={finished} onChange={() => onToggleAssumption(i)} />
+                  <span>{a.text}</span>
+                </label>
+                <span className={`owner ${confirmed[i] ? 'ok' : ''}`}>{confirmed[i] ? `Confirmed by ${a.owner}` : `${a.owner} to confirm`}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
+      {finished ? (
+        <div className={`decided decided-${decision}`}>{DECISION_LABEL[decision!]}</div>
+      ) : (
+        <>
+          {decision === 'validate' && <div className="decided decided-validate">{DECISION_LABEL.validate}</div>}
+          <div className="buttons">
+            {(['go', 'validate', 'pass'] as Decision[]).map((d) => (
+              <button
+                key={d}
+                className={ev.recommendation === d ? 'primary' : ''}
+                onClick={() => onDecide(d, ev.recommendation)}
+                title={DECISION_HELP[d]}
+              >
+                {d === 'go' ? 'Go' : d === 'validate' ? 'Validate first' : 'Pass'}
+              </button>
+            ))}
+          </div>
+          <p className="fineprint center">The highlighted button is the recommendation. You decide.</p>
         </>
       )}
 
-      {claude && <ClaudeDraft key={idea.id} idea={idea} budget={claude.budget} onDraft={claude.onDraft} locked={finished} />}
+      <h3 className="more">More detail</h3>
 
       <details open={!!idea.draftedModel || undefined}>
-        <summary>Planned tickets ({ticketCount})</summary>
+        <summary>
+          The plan: {ticketCount} ticket{ticketCount === 1 ? '' : 's'} from Idea to Prod
+        </summary>
+        {claude && <ClaudeDraft key={idea.id} idea={idea} budget={claude.budget} onDraft={claude.onDraft} locked={finished} />}
         <table className="evidence">
           <thead>
             <tr>
               <th>Ticket</th>
-              <th>Area</th>
+              <th>Kind of work</th>
               <th>What to do</th>
-              <th>After</th>
-              {effort && <th title="Predicted working days: likely (P50) – cautious (P90)">Days</th>}
+              <th title="Tickets that must finish first">Waits for</th>
+              {effort && <th title="Predicted working days: likely – cautious">Days</th>}
             </tr>
           </thead>
           <tbody>
@@ -241,7 +314,9 @@ export function DecisionCard({ idea, history, sources, confirmed, decision, onTo
               <tr key={t.id}>
                 <td>{t.id}</td>
                 <td>
-                  <span className="area">{AREA_SHORT[t.area]}</span>
+                  <span className="area" title={t.area}>
+                    {AREA_SHORT[t.area]}
+                  </span>
                 </td>
                 <td>{t.title}</td>
                 <td>{t.after?.join(', ') ?? '—'}</td>
@@ -254,15 +329,13 @@ export function DecisionCard({ idea, history, sources, confirmed, decision, onTo
         </table>
       </details>
 
-      {effort && effortModel && <ModelAccuracy model={effortModel} />}
-
       <details>
-        <summary>Evidence: similar past projects</summary>
+        <summary>Where the revenue range comes from</summary>
         <table className="evidence">
           <thead>
             <tr>
-              <th>Project</th>
-              <th>Match</th>
+              <th>Similar past project</th>
+              <th title="How many of the idea’s tags it shares">Match</th>
               <th>Revenue / yr</th>
               <th>Weeks</th>
             </tr>
@@ -280,25 +353,9 @@ export function DecisionCard({ idea, history, sources, confirmed, decision, onTo
         </table>
       </details>
 
-      {finished ? (
-        <div className={`decided decided-${decision}`}>{DECISION_LABEL[decision!]}</div>
-      ) : (
-        <>
-          {decision === 'validate' && <div className="decided decided-validate">{DECISION_LABEL.validate}</div>}
-          <div className="buttons">
-            {(['go', 'validate', 'pass'] as Decision[]).map((d) => (
-              <button
-                key={d}
-                className={ev.recommendation === d ? 'primary' : ''}
-                onClick={() => onDecide(d, ev.recommendation)}
-              >
-                {d === 'go' ? 'Go' : d === 'validate' ? 'Validate first' : 'Pass'}
-              </button>
-            ))}
-          </div>
-        </>
-      )}
-      <p className="fineprint">Revenue is an estimate of annual revenue, not profit. Sample data only.</p>
+      {effort && effortModel && <ModelAccuracy model={effortModel} />}
+
+      <p className="fineprint">Sample data only: every project, table and number here is fictional.</p>
     </div>
   );
 }

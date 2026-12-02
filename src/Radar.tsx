@@ -26,6 +26,64 @@ interface Props {
   hits: Map<string, Hit>;
   selectedId: string | null;
   onSelect: (id: string) => void;
+  /** The picked idea's project: everything else fades so its tickets stand out. */
+  focus?: { project: string; title: string; draft: boolean } | null;
+  onClearFocus?: () => void;
+}
+
+const GUIDE_SEEN = 'radar-guide-seen';
+
+function seenGuide(): boolean {
+  try {
+    return localStorage.getItem(GUIDE_SEEN) === '1';
+  } catch {
+    return false;
+  }
+}
+
+/** Plain-language key to the map. Opens by itself the first time. */
+function Guide({ onClose }: { onClose: () => void }) {
+  return (
+    <div className="guide" role="dialog" aria-label="How to read this map">
+      <div className="guide-head">
+        <strong>How to read this map</strong>
+        <button className="ghost" onClick={onClose} aria-label="Close the guide">
+          ✕
+        </button>
+      </div>
+      <p>Every piece of planned or running work, and the data it depends on.</p>
+      <ul>
+        <li>
+          <span className="key key-console" /> <b>Console</b> in the middle: every idea starts here and comes back here once released.
+        </li>
+        <li>
+          <span className="key key-ticket" /> Each <b>dot is a ticket</b>. Its tag is the kind of work: IDEA, FE frontend, BE backend, DB database, DPLAT data
+          platform, DATA data pipeline, STG staging, QA testing, PROD release.
+        </li>
+        <li>
+          Each <b>slice of the circle is one project</b>; its name is on the outer edge.
+        </li>
+        <li>
+          <b>Dot colour is priority:</b> <span className="swatch" style={{ background: PRIORITY_COLOR.major }} /> major,{' '}
+          <span className="swatch" style={{ background: PRIORITY_COLOR.medium }} /> medium,{' '}
+          <span className="swatch" style={{ background: PRIORITY_COLOR.low }} /> low. A <span className="key key-draft" /> hollow dashed dot is a{' '}
+          <b>draft</b> (the idea isn’t approved yet); faded dots are done.
+        </li>
+        <li>
+          <b>Arrows show order:</b> an arrow points from a ticket to the one that waits for it. Purple arrows leave and return to the console.
+        </li>
+        <li>
+          <span className="key key-source" /> <b>Grey dots on the outer ring are tables and services</b> other teams own. A dashed grey line means “this
+          ticket reads that table”.
+        </li>
+        <li>
+          <span className="key key-alert" /> <b>Red</b>: a table changed without notice, and the tickets that read it. <span className="key key-warn" />{' '}
+          <b>Yellow dashed</b>: tickets that come after those and may be affected.
+        </li>
+      </ul>
+      <p className="muted">Hover a dot to see what it connects to; click it for details. Scroll to zoom, drag to move.</p>
+    </div>
+  );
 }
 
 type Kind = 'console' | 'ticket' | 'source';
@@ -88,7 +146,16 @@ function circularMean(angles: number[]) {
   return Math.atan2(y, x);
 }
 
-export function Radar({ tickets, sources, changedSources, hits, selectedId, onSelect }: Props) {
+export function Radar({ tickets, sources, changedSources, hits, selectedId, onSelect, focus, onClearFocus }: Props) {
+  const [guide, setGuide] = useState(() => !seenGuide());
+  function closeGuide() {
+    setGuide(false);
+    try {
+      localStorage.setItem(GUIDE_SEEN, '1');
+    } catch {
+      // Private mode: the guide just opens again next time.
+    }
+  }
   const svgRef = useRef<SVGSVGElement>(null);
   const simRef = useRef<Simulation<GNode, GLink> | null>(null);
   const nodesRef = useRef<GNode[]>([]);
@@ -261,7 +328,18 @@ export function Radar({ tickets, sources, changedSources, hits, selectedId, onSe
       if (t === hovered) neighbors.add(s);
     }
   }
-  const lit = (id: string) => !hovered || id === hovered || neighbors.has(id);
+  // Focus: the picked idea's tickets, the tables they read, and the console.
+  const focused = new Set<string>();
+  if (focus) {
+    focused.add('console');
+    for (const t of tickets)
+      if (t.project === focus.project) {
+        focused.add(t.id);
+        for (const u of t.uses) focused.add(u.source);
+      }
+  }
+  const inFocus = (id: string) => !focus || focused.has(id);
+  const lit = (id: string) => (hovered ? id === hovered || neighbors.has(id) : inFocus(id));
   const zoomLabelAlpha = clamp((view.k - 0.55) / 0.35, 0, 1);
 
   return (
@@ -326,7 +404,21 @@ export function Radar({ tickets, sources, changedSources, hits, selectedId, onSe
             const stroke = red ? ALERT : amber ? WARN : touches ? ACCENT : base;
             const marker = red ? 'arrow-alert' : amber ? 'arrow-warn' : touches || l.kind === 'start' || l.kind === 'return' ? 'arrow-accent' : 'arrow';
             const quiet = l.kind === 'start' || l.kind === 'return' ? 0.35 : l.kind === 'reads' ? 0.45 : 0.75;
-            const opacity = red || amber ? 1 : hovered ? (touches ? 1 : 0.06) : quiet;
+            const focusedLink = inFocus(s.id) && inFocus(t.id);
+            const opacity =
+              red || amber
+                ? focus && !hovered && !focusedLink
+                  ? 0.15 // an alert on another project: still there, but not competing with the focus
+                  : 1
+                : hovered
+                  ? touches
+                    ? 1
+                    : 0.06
+                  : focus
+                    ? focusedLink
+                      ? 0.9
+                      : 0.05
+                    : quiet;
             return (
               <line
                 key={l.id}
@@ -358,7 +450,7 @@ export function Radar({ tickets, sources, changedSources, hits, selectedId, onSe
             const done = ticket?.status === 'done';
             const color =
               n.kind === 'console' ? ACCENT : ticket ? PRIORITY_COLOR[ticket.priority] : changed ? ALERT : SOURCE_FILL;
-            const emphasized = isHover || isSelected || !!hit || changed || n.kind === 'console';
+            const emphasized = isHover || isSelected || !!hit || changed || n.kind === 'console' || (!!focus && focused.has(n.id));
             const labelOpacity = hovered ? (lit(n.id) ? 1 : 0.08) : emphasized ? 1 : zoomLabelAlpha;
             // Like Obsidian: short tags by default, full names on hover, selection or when zoomed in.
             const full = isHover || isSelected || view.k >= 1.6;
@@ -382,7 +474,7 @@ export function Radar({ tickets, sources, changedSources, hits, selectedId, onSe
               <g
                 key={n.id}
                 className="gnode"
-                opacity={lit(n.id) ? (done && !emphasized ? 0.55 : 1) : 0.15}
+                opacity={lit(n.id) ? (done && !emphasized ? 0.55 : 1) : focus && !hovered ? 0.1 : 0.15}
                 onPointerDown={(e) => startDrag(e, 'node', n.id)}
                 onPointerEnter={() => !dragRef.current && setHovered(n.id)}
                 onPointerLeave={() => !dragRef.current && setHovered(null)}
@@ -414,9 +506,23 @@ export function Radar({ tickets, sources, changedSources, hits, selectedId, onSe
         </g>
       </svg>
       <div className="graph-controls">
-        <span>Scroll to zoom · drag to pan · drag nodes</span>
+        <button onClick={() => setGuide(true)}>How to read this map</button>
         <button onClick={() => setView({ x: 0, y: 0, k: 1 })}>Reset view</button>
       </div>
+      {focus && (
+        <div className="focus-banner">
+          <span>
+            Showing <b>{focus.title}</b>
+            {focus.draft ? ': its draft tickets (dashed) and the tables they read.' : ': its tickets and the tables they read.'} Other projects are faded.
+          </span>
+          {onClearFocus && (
+            <button className="ghost" onClick={onClearFocus}>
+              Show everything
+            </button>
+          )}
+        </div>
+      )}
+      {guide && <Guide onClose={closeGuide} />}
     </div>
   );
 }
