@@ -12,10 +12,12 @@ is never told this formula; it has to find it in the data.
 
 import math
 import random
+from datetime import date, timedelta
 from typing import Any
 
 SEED = 20261201
 PROJECTS = 200
+FIRST_FINISH = date(2024, 9, 2)  # P-001 finished then; one project finishes every 4 days after it
 
 BUILD_AREAS = ("Frontend", "Backend", "Database", "Data platform", "Data pipeline")
 RELEASE_AREAS = ("STG", "QA", "Prod")
@@ -103,6 +105,7 @@ def generate(seed: int = SEED, projects: int = PROJECTS) -> list[dict[str, Any]]
     out: list[dict[str, Any]] = []
     for p in range(1, projects + 1):
         project = f"P-{p:03d}"
+        finished_on = (FIRST_FINISH + timedelta(days=4 * (p - 1))).isoformat()
         areas = rng.sample(BUILD_AREAS, rng.randint(2, 5))
         build = [a for a in BUILD_AREAS if a in areas]  # workflow order: FE, BE, DB, DPLAT, DATA
         tickets = []
@@ -114,6 +117,7 @@ def generate(seed: int = SEED, projects: int = PROJECTS) -> list[dict[str, Any]]
         for i, t in enumerate(tickets):
             t["id"] = f"{project}-{i + 1}"
             t["project"] = project
+            t["finishedOn"] = finished_on
             t["team"] = rng.choice(TEAMS[t["area"]])
             t["title"] = _title(rng, t["area"])
             if t["area"] in RELEASE_AREAS:
@@ -128,6 +132,8 @@ def generate(seed: int = SEED, projects: int = PROJECTS) -> list[dict[str, Any]]
                 t["columnsRead"] = t["sourcesRead"] * rng.randint(1, 4)
                 t["readsMigrating"] = t["sourcesRead"] > 0 and rng.random() < 0.15
                 t["after"] = min(i, rng.choice((0, 1, 1, 2)))
+            # Which tickets it waited on: the ones right before it (STG: every build ticket).
+            t["afterIds"] = [f"{project}-{j + 1}" for j in range(i - t["after"], i)]
             t["actualDays"] = actual_days(rng, t)
             out.append(t)
     return out

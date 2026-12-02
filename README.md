@@ -105,8 +105,11 @@ A low-cost backend design (Lambda + Neon Postgres + Claude, about $1 a month fix
   assumption is confirmed; then Go. Fewer than two similar projects means “Not enough information”.
 
 The backend trains the effort model on first start (`scripts/dev.py`); retrain with
-`cd backend && uv run python -m app.train`. A new model is used only if it beats a simple per-area
-baseline on held-out past projects.
+`cd backend && uv run python -m app.train`. Training compares the per-area typical time, a linear model
+on log days and gradient-boosted trees on the newest past projects, and uses a learned model only if
+it beats the baseline (the simpler one on a near tie). The decision card shows how each did, per
+ticket and per project, under **How accurate is the effort estimate?** (see
+[docs/BACKEND.md](docs/BACKEND.md#measuring-accuracy)).
 
 ## Project layout
 

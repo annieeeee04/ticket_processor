@@ -13,6 +13,7 @@ from sqlalchemy import (
     Boolean,
     CheckConstraint,
     Column,
+    Date,
     DateTime,
     ForeignKey,
     Identity,
@@ -325,6 +326,8 @@ past_tickets = Table(
     Column("sources_read", Integer, nullable=False),
     Column("reads_migrating", Boolean, nullable=False),
     Column("after_count", Integer, nullable=False),
+    Column("after_ids", ARRAY(Text), nullable=False),  # for project-level checks
+    Column("finished_on", Date, nullable=False, index=True),  # for the time-based split
     Column("actual_days", Numeric(5, 1), nullable=False),
     CheckConstraint(_in("area", AREAS), name="area"),
     CheckConstraint(_in("priority", PRIORITIES), name="priority"),

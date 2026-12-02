@@ -53,10 +53,11 @@ def main() -> None:
     from app.tables import past_tickets
 
     with get_engine().begin() as conn:
-        if not conn.execute(select(func.count()).select_from(past_tickets)).scalar_one():
+        reloaded = not conn.execute(select(func.count()).select_from(past_tickets)).scalar_one()
+        if reloaded:  # empty after a migration that changed the history's shape
             print("Loaded", seed_ticket_history(conn), "finished tickets for the effort model")
         has_model = active_model(conn) is not None
-    if not has_model:
+    if reloaded or not has_model:
         from app.train import train
 
         result = train(get_engine())
