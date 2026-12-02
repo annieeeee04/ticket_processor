@@ -40,7 +40,7 @@ const ACTOR_LABEL: Record<Actor, string> = {
   system: 'System',
   agent: 'Agent',
   you: 'People',
-  upstream: 'Upstream teams',
+  upstream: 'Teams’ changes (simulated)',
 };
 
 /** The filter's time window as ISO strings (either end may be open). */
@@ -160,7 +160,7 @@ export function ActivityLog({ entries, filter, onFilter, serverFiltered, hasMore
             <time dateTime={e.at} title={new Date(e.at).toLocaleString()}>
               {e.time}
             </time>
-            <span className={`actor actor-${e.actor}`}>{e.actor}</span>
+            <span className={`actor actor-${e.actor}`}>{e.actor === 'upstream' ? 'team' : e.actor}</span>
             {e.via && <span className="via">via {e.via}</span>}
             <p>{highlight(e.text, filter.q)}</p>
           </li>

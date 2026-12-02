@@ -180,7 +180,14 @@
         "short": "Deploy to staging",
         "title": "Deploy all changes to staging and run smoke tests",
         "priority": "medium",
-        "uses": [],
+        "uses": [
+          {
+            "source": "staging_env",
+            "columns": [
+              "POST /deploy"
+            ]
+          }
+        ],
         "after": [
           "UA-6",
           "UA-7"
@@ -315,7 +322,14 @@
         "short": "Deploy to staging",
         "title": "Deploy all changes to staging and run smoke tests",
         "priority": "medium",
-        "uses": [],
+        "uses": [
+          {
+            "source": "staging_env",
+            "columns": [
+              "POST /deploy"
+            ]
+          }
+        ],
         "after": [
           "IT-2",
           "IT-3"

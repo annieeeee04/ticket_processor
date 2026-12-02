@@ -265,7 +265,7 @@ def to_drafts(plan: dict, idea_ticket: dict, project: str) -> list[dict]:
             "short": "Deploy to staging",
             "title": "Deploy all changes to staging and run smoke tests",
             "priority": "medium",
-            "uses": [],
+            "uses": [{"source": "staging_env", "columns": ["POST /deploy"]}],  # the DevOps deploy hook
             "after": leaves,
             "acceptance": "Smoke tests pass on staging.",
             "suggestion": "Deploy behind a feature flag that is off by default.",

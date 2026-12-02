@@ -249,7 +249,7 @@ def apply_upstream_action(conn: Connection, action_id: str) -> None:
         conn,
         "upstream",
         "upstream.changed",
-        f"{action['team']}: {action['label']}. (Simulation: downstream teams are not told.)",
+        f"{action['team']}: {action['label']}. (Simulated: the teams that read it are not told.)",
         subject_type="source",
         subject_id=sid,
     )

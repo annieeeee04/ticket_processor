@@ -4,34 +4,80 @@
     "team": "Data Platform team",
     "label": "Move orders to Databricks",
     "description": "public.orders becomes sales.orders in Databricks. The Redshift copy stops updating.",
-    "op": { "type": "move", "source": "orders", "name": "sales.orders", "system": "Databricks" }
+    "op": {
+      "type": "move",
+      "source": "orders",
+      "name": "sales.orders",
+      "system": "Databricks"
+    }
   },
   {
     "id": "rename-amount",
     "team": "Data Platform team",
     "label": "Rename orders.amount_usd to amount",
     "description": "A naming cleanup. Any query that reads amount_usd will fail.",
-    "op": { "type": "rename_column", "source": "orders", "from": "amount_usd", "to": "amount" }
+    "op": {
+      "type": "rename_column",
+      "source": "orders",
+      "from": "amount_usd",
+      "to": "amount"
+    }
   },
   {
     "id": "drop-feature",
     "team": "Data Platform team",
     "label": "Drop usage_events.feature",
     "description": "Removed as part of the MongoDB to Databricks migration.",
-    "op": { "type": "drop_column", "source": "usage_events", "column": "feature" }
+    "op": {
+      "type": "drop_column",
+      "source": "usage_events",
+      "column": "feature"
+    }
   },
   {
     "id": "add-region",
     "team": "Accounts team",
     "label": "Add accounts.region",
     "description": "A new column. Nothing reads it yet, so it should only be logged.",
-    "op": { "type": "add_column", "source": "accounts", "column": "region" }
+    "op": {
+      "type": "add_column",
+      "source": "accounts",
+      "column": "region"
+    }
   },
   {
     "id": "stale-invoices",
     "team": "Billing team",
     "label": "invoices stops updating",
     "description": "A broken sync job. No schema change, but the data goes stale.",
-    "op": { "type": "stop_updates", "source": "invoices", "days": 3 }
+    "op": {
+      "type": "stop_updates",
+      "source": "invoices",
+      "days": 3
+    }
+  },
+  {
+    "id": "version-send",
+    "team": "Backend team",
+    "label": "Version the notification API: POST /send becomes POST /v2/messages",
+    "description": "The Backend team retires the old endpoint. Anything still calling POST /send gets errors.",
+    "op": {
+      "type": "rename_column",
+      "source": "notify_svc",
+      "from": "POST /send",
+      "to": "POST /v2/messages"
+    }
+  },
+  {
+    "id": "move-deploy-hook",
+    "team": "DevOps team",
+    "label": "Move the staging deploy hook to POST /v2/deploy",
+    "description": "A CI/CD cleanup. Every release that still calls POST /deploy stops reaching staging, so QA and Prod wait.",
+    "op": {
+      "type": "rename_column",
+      "source": "staging_env",
+      "from": "POST /deploy",
+      "to": "POST /v2/deploy"
+    }
   }
 ]

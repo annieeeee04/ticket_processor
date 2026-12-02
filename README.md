@@ -1,7 +1,7 @@
 # Ticket Radar
 
 A demo for B2B product teams: decide earlier whether an idea is worth building, and see every
-upstream change that affects your tickets.
+change another team makes to a table or service your tickets depend on.
 
 **All data is fictional.** The demo proves the workflow, not the accuracy of the estimates.
 
@@ -19,8 +19,13 @@ upstream change that affects your tickets.
    Idea starts near the console, data work sits out near the tables it reads, Backend and Frontend
    come back in, and STG → QA → Prod return to the console. Arrows mean “must finish first”; color
    shows priority. Hover a node to light up its neighbors, drag nodes, scroll to zoom, drag to pan.
-4. **Automated upstream alerts.** In the Upstream tab you play the upstream teams: move a table,
-   rename or drop a column, add a column, or let a table go stale. Nobody tells the downstream teams.
+4. **Automated alerts when another team changes something you read.** “Upstream” isn't a role: whoever
+   owns a table or service is upstream of every ticket that reads it, and any team can be either. In a
+   real company teams change what they own as part of normal work and the watcher notices on its own.
+   The **Simulate** tab (last, marked demo) lets you play one team at a time, grouped by team (Data
+   Platform, Accounts, Billing, Backend, DevOps), and make a change without telling anyone: move a
+   table, rename or drop a column or endpoint, add a column, or let a table go stale. The DevOps team
+   owns the staging deploy hook every STG ticket uses, so its change shows a wide blast radius.
    A watcher compares every table with its last snapshot every 3 seconds (`src/watcher.ts`), finds
    the change, traces which tickets read that exact column and which tickets come after them, and
    raises an alert:
@@ -116,7 +121,7 @@ ticket and per project, under **How accurate is the effort estimate?** (see
 
 | File | Purpose |
 | --- | --- |
-| `src/data.ts` | Fictional tickets, tables, past projects, ideas and upstream changes |
+| `src/data.ts` | Fictional tickets, tables, past projects, ideas and the changes the Simulate tab can make |
 | `src/evaluate.ts` | Revenue, feasibility and recommendation logic |
 | `src/watcher.ts` | Snapshot diff, impact tracing and alert levels |
 | `src/Radar.tsx` | The radar / dependency graph (SVG + d3-force) |
