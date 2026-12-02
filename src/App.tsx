@@ -12,6 +12,7 @@ import {
   type ServerUpstreamAction,
 } from './api';
 import { applyUpstream, AREA_ORDER, AREA_SHORT, IDEAS, UPSTREAM_ACTIONS, type Idea, type RadarData, type Source, type Ticket } from './data';
+import { ActivityLog, LOG_PAGE, MAX_LOG_ENTRIES, NO_FILTER, timeWindow, type LogEntry, type LogFilter } from './ActivityLog';
 import { Modal } from './Modal';
 import { ResizeHandle, useSplit } from './ResizeHandle';
 import { DecisionCard, type Decision } from './DecisionCard';
@@ -21,13 +22,6 @@ import { analyzeImpact, diffSources, type Change, type Level } from './watcher';
 
 type Tab = 'console' | 'tickets' | 'upstream' | 'alerts' | 'details' | 'log';
 
-interface LogEntry {
-  id: number;
-  time: string;
-  actor: 'system' | 'agent' | 'you' | 'upstream';
-  via?: 'radar' | 'slack';
-  text: string;
-}
 
 interface Alert {
   id: number;
@@ -94,7 +88,7 @@ function toIdea(i: ServerIdea): Idea {
 
 // Server log ids are negative so they never clash with this page's own entries.
 function eventToLog(e: ServerEvent): LogEntry {
-  return { id: -e.id, time: timeOf(e.at), actor: e.actor, via: e.via, text: e.text };
+  return { id: -e.id, serverId: e.id, at: e.at, time: timeOf(e.at), actor: e.actor, via: e.via, text: e.text };
 }
 
 function appliedFromServer(list: ServerUpstreamAction[]): Record<string, { at: string; alertId?: number }> {
@@ -107,6 +101,7 @@ function initialLog(sourceCount: number, origin: DataOrigin): LogEntry[] {
   return [
     {
       id: ++seq,
+      at: new Date().toISOString(),
       time: now(),
       actor: 'system',
       text: `Loaded ${origin === 'api' ? 'data from the API' : 'the built-in sample (API offline)'}. Watcher started: scanning ${sourceCount} tables and services every ${SCAN_SECONDS} seconds.`,
@@ -126,6 +121,14 @@ export default function App({ initial, origin }: { initial: RadarData; origin: D
   const [fixNotes, setFixNotes] = useState<Record<string, string>>({});
   const [applied, setApplied] = useState<Record<string, { at: string; alertId?: number }>>({});
   const [log, setLog] = useState<LogEntry[]>(() => initialLog(initial.sources.length, origin));
+  const [logFilter, setLogFilter] = useState<LogFilter>(NO_FILTER);
+  const [ticketFilter, setTicketFilter] = useState<TicketFilter>(NO_TICKET_FILTER); // kept across tab switches
+  const [logHasMore, setLogHasMore] = useState(false);
+  const [logLoading, setLogLoading] = useState(false);
+  const logRef = useRef(log);
+  logRef.current = log;
+  const logFilterRef = useRef(logFilter);
+  logFilterRef.current = logFilter;
   const [selected, setSelected] = useState<string | null>(null);
   const [splitPct, setSplitPct] = useSplit();
   const mainRef = useRef<HTMLElement>(null);
@@ -163,10 +166,11 @@ export default function App({ initial, origin }: { initial: RadarData; origin: D
   }, [activeAlerts]);
   const changedSources = useMemo(() => new Set(activeAlerts.map((a) => a.change.sourceId)), [activeAlerts]);
 
-  function addLog(...entries: Omit<LogEntry, 'id' | 'time'>[]) {
+  function addLog(...entries: Omit<LogEntry, 'id' | 'time' | 'at'>[]) {
     const time = now();
-    const stamped = entries.map((e) => ({ ...e, id: ++seq, time })).reverse();
-    setLog((prev) => [...stamped, ...prev]);
+    const at = new Date().toISOString();
+    const stamped = entries.map((e) => ({ ...e, id: ++seq, at, time })).reverse();
+    setLog((prev) => [...stamped, ...prev].slice(0, MAX_LOG_ENTRIES)); // keep the page light
   }
 
   // ---- The watcher -------------------------------------------------------
@@ -199,11 +203,60 @@ export default function App({ initial, origin }: { initial: RadarData; origin: D
   }
 
   // With the API the activity log lives on the server (append-only `events`); the page shows it.
+  // Only a page at a time is fetched, through the current filter, and the page holds at most
+  // MAX_LOG_ENTRIES, so a long log never weighs on the browser.
+  function logQuery(f: LogFilter) {
+    return { q: f.q.trim(), actor: f.actor, ...timeWindow(f), limit: LOG_PAGE };
+  }
+
+  function loadLog(f: LogFilter) {
+    if (!serverMode) return;
+    setLogLoading(true);
+    server
+      .events(logQuery(f))
+      .then((list) => {
+        if (logFilterRef.current !== f) return; // a newer filter took over
+        setLog(list.map(eventToLog));
+        setLogHasMore(list.length === LOG_PAGE);
+      })
+      .catch((err) => serverFailed('Loading the log', err))
+      .finally(() => setLogLoading(false));
+  }
+
+  function filterLog(f: LogFilter) {
+    setLogFilter(f);
+    logFilterRef.current = f;
+    loadLog(f);
+  }
+
+  function loadOlderLog() {
+    const oldest = logRef.current[logRef.current.length - 1]?.serverId;
+    if (!serverMode || oldest === undefined) return;
+    const f = logFilterRef.current;
+    setLogLoading(true);
+    server
+      .events({ ...logQuery(f), before: oldest })
+      .then((list) => {
+        if (logFilterRef.current !== f) return;
+        setLog((prev) => [...prev, ...list.map(eventToLog)].slice(0, MAX_LOG_ENTRIES));
+        setLogHasMore(list.length === LOG_PAGE);
+      })
+      .catch((err) => serverFailed('Loading older entries', err))
+      .finally(() => setLogLoading(false));
+  }
+
+  // After an action: fetch only what is newer than what the page has.
   function refreshLog() {
     if (!serverMode) return;
+    const f = logFilterRef.current;
+    const newest = logRef.current[0]?.serverId;
+    if (newest === undefined) return loadLog(f);
     server
-      .events()
-      .then((list) => setLog(list.map(eventToLog)))
+      .events({ ...logQuery(f), after: newest })
+      .then((list) => {
+        if (logFilterRef.current !== f || !list.length) return;
+        setLog((prev) => [...list.map(eventToLog), ...prev].slice(0, MAX_LOG_ENTRIES));
+      })
       .catch(() => {});
   }
 
@@ -248,6 +301,7 @@ export default function App({ initial, origin }: { initial: RadarData; origin: D
         setConfirmed(Object.fromEntries(storedIdeas.map((i) => [i.id, i.assumptions.map((a) => a.confirmed)])));
         setDecisions(Object.fromEntries(storedIdeas.flatMap((i) => (i.decision ? [[i.id, i.decision]] : []))));
         setLog(log.map(eventToLog));
+        setLogHasMore(log.length === LOG_PAGE);
         const notes: Record<string, string> = {};
         for (const a of stored) if (a.status === 'approved') for (const id of a.direct) notes[id] ??= a.fix;
         setFixNotes(notes);
@@ -664,7 +718,9 @@ export default function App({ initial, origin }: { initial: RadarData; origin: D
             </div>
           )}
 
-          {tab === 'tickets' && <TicketsView tickets={shownTickets} sources={sources} hits={hits} onSelect={select} />}
+          {tab === 'tickets' && (
+            <TicketsView tickets={shownTickets} sources={sources} hits={hits} onSelect={select} filter={ticketFilter} onFilter={setTicketFilter} />
+          )}
 
           {tab === 'upstream' && (
             <UpstreamView sources={sources} applied={applied} alerts={alerts} onChange={makeUpstreamChange} onOpenAlerts={() => setTab('alerts')} />
@@ -675,16 +731,15 @@ export default function App({ initial, origin }: { initial: RadarData; origin: D
           {tab === 'details' && <DetailsView id={selected} tickets={shownTickets} sources={sources} hits={hits} fixNotes={fixNotes} />}
 
           {tab === 'log' && (
-            <ol className="log">
-              {log.map((e) => (
-                <li key={e.id}>
-                  <time>{e.time}</time>
-                  <span className={`actor actor-${e.actor}`}>{e.actor}</span>
-                  {e.via && <span className="via">via {e.via}</span>}
-                  <p>{e.text}</p>
-                </li>
-              ))}
-            </ol>
+            <ActivityLog
+              entries={log}
+              filter={logFilter}
+              onFilter={serverMode ? filterLog : setLogFilter}
+              serverFiltered={serverMode}
+              hasMore={logHasMore}
+              loading={logLoading}
+              onLoadOlder={loadOlderLog}
+            />
           )}
         </section>
       </main>
@@ -698,22 +753,78 @@ function hitLabel(hit: Hit | undefined) {
   return null;
 }
 
+export interface TicketFilter {
+  q: string;
+  priority: Ticket['priority'][];
+  area: Ticket['area'][];
+  status: Ticket['status'][];
+}
+const NO_TICKET_FILTER: TicketFilter = { q: '', priority: [], area: [], status: [] };
+
+/** Toggle chips: nothing picked means "all". */
+function Chips<T extends string>({ label, all, picked, word, onChange }: { label: string; all: readonly T[]; picked: T[]; word: (v: T) => string; onChange: (v: T[]) => void }) {
+  return (
+    <div className="chips" role="group" aria-label={label}>
+      <span className="chip-label">{label}</span>
+      {all.map((v) => {
+        const on = picked.includes(v);
+        return (
+          <button key={v} className={`chip ${on ? 'on' : ''}`} aria-pressed={on} onClick={() => onChange(on ? picked.filter((p) => p !== v) : [...picked, v])}>
+            {word(v)}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
 function TicketsView({
   tickets,
   sources,
   hits,
   onSelect,
+  filter,
+  onFilter,
 }: {
   tickets: Ticket[];
   sources: Source[];
   hits: Map<string, Hit>;
   onSelect: (id: string) => void;
+  filter: TicketFilter;
+  onFilter: (f: TicketFilter) => void;
 }) {
-  const projects = [...new Set(tickets.map((t) => t.project))];
   const sourceName = (id: string) => sources.find((s) => s.id === id)?.name ?? id;
+  const words = filter.q.toLowerCase().split(/\s+/).filter(Boolean);
+  const shown = tickets.filter(
+    (t) =>
+      (!filter.priority.length || filter.priority.includes(t.priority)) &&
+      (!filter.area.length || filter.area.includes(t.area)) &&
+      (!filter.status.length || filter.status.includes(t.status)) &&
+      words.every((w) => `${t.id} ${t.title} ${t.short} ${t.project}`.toLowerCase().includes(w)),
+  );
+  const projects = [...new Set(shown.map((t) => t.project))];
+  const filtered = filter !== NO_TICKET_FILTER && (filter.q.trim() || filter.priority.length || filter.area.length || filter.status.length);
+  const statuses = (['draft', 'todo', 'in_progress', 'done'] as const).filter((st) => tickets.some((t) => t.status === st));
   return (
     <div>
       <p className="muted">Every project runs Idea → build (DB, data platform, data pipeline, BE, FE) → STG → QA → Prod. “After” is what must finish first. Click a row to see it on the radar.</p>
+      <div className="ticket-filters">
+        <div className="filters">
+          <input type="search" placeholder="Search tickets (id, title, project)" value={filter.q} onChange={(e) => onFilter({ ...filter, q: e.target.value })} aria-label="Search tickets" />
+        </div>
+        <Chips label="Priority" all={['major', 'medium', 'low'] as const} picked={filter.priority} word={(p) => p} onChange={(priority) => onFilter({ ...filter, priority })} />
+        <Chips label="Type" all={AREA_ORDER} picked={filter.area} word={(a) => AREA_SHORT[a]} onChange={(area) => onFilter({ ...filter, area })} />
+        <Chips label="Status" all={statuses} picked={filter.status} word={(st) => STATUS_WORD[st]} onChange={(status) => onFilter({ ...filter, status })} />
+        <p className="log-summary">
+          {filtered ? `${shown.length} of ${tickets.length} tickets match` : `${tickets.length} tickets`}
+          {filtered ? (
+            <button className="link" onClick={() => onFilter(NO_TICKET_FILTER)}>
+              Clear filters
+            </button>
+          ) : null}
+        </p>
+      </div>
+      {projects.length === 0 && <p className="muted">No tickets match these filters.</p>}
       {projects.map((p) => (
         <div key={p} className="project">
           <h3>{p}</h3>
@@ -729,7 +840,7 @@ function TicketsView({
               </tr>
             </thead>
             <tbody>
-              {tickets
+              {shown
                 .filter((t) => t.project === p)
                 .sort((a, b) => AREA_ORDER.indexOf(a.area) - AREA_ORDER.indexOf(b.area))
                 .map((t) => (

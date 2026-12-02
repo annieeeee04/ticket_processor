@@ -110,7 +110,7 @@ All under `/api`. Reads are public in the demo; writes need a Cognito login.
 | GET | `/alerts` · POST `/alerts/{id}/approve` · `/alerts/{id}/hold` | Alert actions from the radar |
 | POST | `/slack/actions` | Slack button clicks; verifies Slack's request signature |
 | POST | `/sim/upstream/{action}` | Demo only: make an upstream change (as today) |
-| GET | `/events` | Activity log, newest first |
+| GET | `/events` | Activity log, newest first, 50 at a time. Filters: `q` (every word must appear in the text or kind), `since` / `until` (ISO times), `actor`. Paging: `before=<id>` for older entries, `after=<id>` for only what is new. `limit` up to 200 |
 
 ## Learning from tickets
 
@@ -182,6 +182,7 @@ Locally, put these in `backend/.env` (ignored by git). Never commit them.
 - GitHub deploys with the existing OIDC role, extended to update the two Lambdas, never with stored AWS keys.
 - Writes need a Cognito login; Slack requests are verified by signature; `/sim/*` is disabled outside the demo.
 - The database role the app uses cannot UPDATE or DELETE `events`, so the activity log stays append-only.
+- **The log never loads whole.** The API returns a page (50) at a time, filtered on the server (keyword, time range, actor; `events.at` is indexed, migration 0007), with keyset paging on `id`, which stays fast however long the log gets. The page asks only for what is newer after each action, and holds at most 500 entries; past that it asks you to narrow the search. When the log grows into millions of rows, a `pg_trgm` index makes the keyword search fast too, and old months can move to S3 without breaking the append-only rule.
 
 ## Guardrails against surprise bills
 

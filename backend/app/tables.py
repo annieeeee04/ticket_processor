@@ -281,7 +281,9 @@ events = Table(
     "events",
     metadata,
     Column("id", Integer, Identity(), primary_key=True),
-    Column("at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+    Column(
+        "at", DateTime(timezone=True), nullable=False, server_default=func.now(), index=True
+    ),  # time filter
     Column("actor", Text, nullable=False),
     Column("via", Text),
     Column("kind", Text, nullable=False),  # e.g. idea.submitted, alert.detected
