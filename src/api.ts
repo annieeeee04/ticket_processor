@@ -55,8 +55,25 @@ export interface ServerIdea extends Omit<Idea, 'assumptions'> {
   assumptions: (Idea['assumptions'][number] & { confirmed: boolean })[];
   origin: 'seed' | 'radar';
   decision?: 'go' | 'validate' | 'pass';
-  evaluation?: { id: number; recommendation: string; createdAt: string };
+  evaluation?: ServerEvaluation;
   draftedModel?: string;
+}
+
+/** The effort model's estimate for an idea: the critical path through its tickets, P50 and P90. */
+export interface ServerEffort {
+  model: string;
+  p50Weeks: number;
+  p90Weeks: number;
+  tickets: { id: string; p50Days: number; p90Days: number }[];
+}
+
+/** A stored evaluation (POST /api/ideas/:id/evaluate). */
+export interface ServerEvaluation {
+  id: number;
+  modelVersion: string;
+  recommendation: string;
+  createdAt: string;
+  effort?: ServerEffort;
 }
 
 /** Whether Claude drafting is set up, and this month's spend against the cap (GET /api/claude/budget). */
@@ -82,7 +99,7 @@ export const server = {
   radar: () => call<RadarData>('GET', '/api/radar'),
   ideas: () => call<ServerIdea[]>('GET', '/api/ideas'),
   submitIdea: (idea: { title: string; pitch: string; tags: string[] }) => call<ServerIdea>('POST', '/api/ideas', idea),
-  evaluateIdea: (id: string) => call<unknown>('POST', `/api/ideas/${id}/evaluate`),
+  evaluateIdea: (id: string) => call<ServerEvaluation>('POST', `/api/ideas/${id}/evaluate`),
   setAssumption: (id: string, position: number, confirmed: boolean) =>
     call<ServerIdea>('PUT', `/api/ideas/${id}/assumptions/${position}`, { confirmed }),
   decide: (id: string, decision: 'go' | 'validate' | 'pass') =>

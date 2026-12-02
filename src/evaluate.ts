@@ -7,6 +7,8 @@ export interface Evaluation {
   similar: { project: HistoricalProject; score: number }[];
   revenue: { low: number; high: number } | null;
   weeks: number | null;
+  /** Only with the server's effort model: the cautious P90 weeks. */
+  weeksP90: number | null;
   feasibility: Feasibility;
   risks: string[];
   recommendation: Recommendation;
@@ -16,6 +18,14 @@ export interface Evaluation {
 // Ideas whose best case earns less than this per year are recommended to pass.
 export const MIN_ANNUAL_REVENUE = 50_000;
 const SIMILARITY_THRESHOLD = 0.25;
+// One project alone gets ±25% on top of the spread; three equal ones about ±14%.
+const FEW_MARGIN = 0.25;
+
+/** The effort model's estimate for an idea's tickets (from the server; GET /api/ideas/:id/estimate). */
+export interface EffortEstimate {
+  p50Weeks: number;
+  p90Weeks: number;
+}
 const LEVELS: Feasibility[] = ['High', 'Medium', 'Low'];
 
 function jaccard(a: string[], b: string[]): number {
@@ -29,11 +39,28 @@ export function formatUsd(n: number): string {
   return n >= 1000 ? `$${Math.round(n / 1000)}k` : `$${n}`;
 }
 
+/**
+ * Similarity-weighted mean, ± the weighted spread plus a margin that grows as fewer projects count.
+ * Kept in step with backend/app/evaluate.py: same order of operations, so both give identical numbers.
+ */
+export function revenueRange(similar: { project: HistoricalProject; score: number }[]): { low: number; high: number } {
+  const w = similar.map((s) => s.score);
+  const r = similar.map((s) => s.project.annualRevenue);
+  const sum = (xs: number[]) => xs.reduce((t, x) => t + x, 0);
+  const total = sum(w);
+  const mean = sum(w.map((wi, i) => wi * r[i])) / total;
+  const spread = Math.sqrt(sum(w.map((wi, i) => wi * ((r[i] - mean) * (r[i] - mean)))) / total);
+  const effectiveN = (total * total) / sum(w.map((wi) => wi * wi));
+  const half = spread + (mean * FEW_MARGIN) / Math.sqrt(effectiveN);
+  return { low: Math.round(Math.max(0, mean - half) / 1000) * 1000, high: Math.round((mean + half) / 1000) * 1000 };
+}
+
 export function evaluateIdea(
   idea: Idea,
   history: HistoricalProject[],
   sources: Source[],
   confirmed: boolean[],
+  effort?: EffortEstimate,
 ): Evaluation {
   const scored = history
     .map((project) => ({ project, score: jaccard(idea.tags, project.tags) }))
@@ -71,7 +98,8 @@ export function evaluateIdea(
     return {
       similar: shipped,
       revenue: null,
-      weeks: null,
+      weeks: effort ? effort.p50Weeks : null,
+      weeksP90: effort ? effort.p90Weeks : null,
       feasibility,
       risks,
       recommendation: 'insufficient',
@@ -79,16 +107,15 @@ export function evaluateIdea(
     };
   }
 
-  const revenues = shipped.map((s) => s.project.annualRevenue);
-  const revenue = { low: Math.min(...revenues), high: Math.max(...revenues) };
-  const weeks = Math.round(shipped.reduce((sum, s) => sum + s.project.weeks, 0) / shipped.length);
+  const revenue = revenueRange(shipped);
+  const weeks = effort ? effort.p50Weeks : Math.round(shipped.reduce((sum, s) => sum + s.project.weeks, 0) / shipped.length);
   const unconfirmed = idea.assumptions.filter((_, i) => !confirmed[i]);
 
   let recommendation: Recommendation;
   let reason: string;
   if (revenue.high < MIN_ANNUAL_REVENUE) {
     recommendation = 'pass';
-    reason = `Similar projects earned ${formatUsd(revenue.low)}–${formatUsd(revenue.high)} a year, below the ${formatUsd(MIN_ANNUAL_REVENUE)} bar for about ${weeks} engineering weeks.`;
+    reason = `Similar projects point to ${formatUsd(revenue.low)}–${formatUsd(revenue.high)} a year, below the ${formatUsd(MIN_ANNUAL_REVENUE)} bar for about ${weeks} engineering weeks.`;
   } else if (feasibility === 'Low') {
     recommendation = 'validate';
     reason = 'Revenue looks worth it, but technical risk is high. Resolve the risks first.';
@@ -100,5 +127,5 @@ export function evaluateIdea(
     reason = 'Revenue clears the bar and all assumptions are confirmed.';
   }
 
-  return { similar: shipped, revenue, weeks, feasibility, risks, recommendation, reason };
+  return { similar: shipped, revenue, weeks, weeksP90: effort ? effort.p90Weeks : null, feasibility, risks, recommendation, reason };
 }

@@ -6,7 +6,7 @@ from typing import Any
 
 from sqlalchemy import Connection, func, insert, select, update
 
-from app import events, queries
+from app import effort, events, queries
 from app.config import REPO_ROOT
 from app.evaluate import MODEL_VERSION, evaluate_idea
 from app.schemas import AssumptionOut, EvaluationOut, IdeaOut
@@ -76,7 +76,9 @@ def _evaluation_out(row) -> EvaluationOut:
         id=row.id,
         model_version=row.model_version,
         revenue=None if row.revenue_low is None else {"low": row.revenue_low, "high": row.revenue_high},
-        weeks=row.weeks,
+        weeks=None if row.weeks is None else float(row.weeks),
+        weeks_p90=None if row.weeks_p90 is None else float(row.weeks_p90),
+        effort=row.effort,
         feasibility=row.feasibility,
         recommendation=row.recommendation,
         reason=row.reason,
@@ -227,15 +229,23 @@ def evaluate(conn: Connection, idea_id: str, *, log: bool = True) -> EvaluationO
         "tickets": idea.tickets,
         "assumptions": [{"text": a.text, "owner": a.owner} for a in idea.assumptions],
     }
-    ev = evaluate_idea(shaped, history, catalog, confirmed)
+    model = effort.active_model(conn)
+    estimate = None
+    if model is not None:
+        version, trees = model
+        found = effort.estimate_effort(trees, idea.tickets, catalog)
+        estimate = {"model": version, **found} if found else None
+    ev = evaluate_idea(shaped, history, catalog, confirmed, estimate)
     row = conn.execute(
         insert(evaluations)
         .values(
             idea_id=idea_id,
-            model_version=MODEL_VERSION,
+            model_version=f"{MODEL_VERSION} + {estimate['model']}" if estimate else MODEL_VERSION,
             revenue_low=ev["revenue"]["low"] if ev["revenue"] else None,
             revenue_high=ev["revenue"]["high"] if ev["revenue"] else None,
             weeks=ev["weeks"],
+            weeks_p90=ev["weeksP90"],
+            effort=estimate,
             feasibility=ev["feasibility"],
             recommendation=ev["recommendation"],
             reason=ev["reason"],
@@ -252,7 +262,13 @@ def evaluate(conn: Connection, idea_id: str, *, log: bool = True) -> EvaluationO
             "idea.evaluated",
             f"Compared “{idea.title}” with {len(history)} past projects ({len(ev['similar'])} similar). "
             f"Drafted {len(idea.tickets)} tickets from Idea to Prod. "
-            f"Recommendation: {REC_WORD[ev['recommendation']]}.",
+            + (
+                f"Effort model {estimate['model']}: {estimate['p50Weeks']:g} weeks likely, "
+                f"up to {estimate['p90Weeks']:g}. "
+                if estimate
+                else ""
+            )
+            + f"Recommendation: {REC_WORD[ev['recommendation']]}.",
             subject_type="idea",
             subject_id=idea_id,
         )

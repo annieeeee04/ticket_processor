@@ -5,6 +5,7 @@ import {
   type ClaudeBudget,
   type DataOrigin,
   type ServerAlert,
+  type ServerEffort,
   type ServerEvent,
   type ServerIdea,
   type ServerUpstreamAction,
@@ -139,6 +140,8 @@ export default function App({ initial, origin }: { initial: RadarData; origin: D
 
   const [ideaList, setIdeaList] = useState<Idea[]>(IDEAS);
   const [claudeBudget, setClaudeBudget] = useState<ClaudeBudget | null>(null);
+  // The server's effort model estimate per idea (API mode only; offline uses past projects' weeks).
+  const [efforts, setEfforts] = useState<Record<string, ServerEffort | undefined>>({});
   const idea = ideaList.find((i) => i.id === ideaId) ?? null;
   const decision = ideaId ? decisions[ideaId] : undefined;
 
@@ -237,6 +240,7 @@ export default function App({ initial, origin }: { initial: RadarData; origin: D
         setAlerts(stored.map(fromServer));
         setApplied(appliedFromServer(actions));
         setIdeaList(storedIdeas.map(toIdea));
+        setEfforts(Object.fromEntries(storedIdeas.map((i) => [i.id, i.evaluation?.effort])));
         setConfirmed(Object.fromEntries(storedIdeas.map((i) => [i.id, i.assumptions.map((a) => a.confirmed)])));
         setDecisions(Object.fromEntries(storedIdeas.flatMap((i) => (i.decision ? [[i.id, i.decision]] : []))));
         setLog(log.map(eventToLog));
@@ -323,6 +327,17 @@ export default function App({ initial, origin }: { initial: RadarData; origin: D
   }
 
   // ---- Ideas and decisions ----------------------------------------------
+  // The card evaluates on the page with the server's effort estimate; the server stores its own copy.
+  function evaluateOnServer(id: string) {
+    return server
+      .evaluateIdea(id)
+      .then((ev) => {
+        setEfforts((all) => ({ ...all, [id]: ev.effort }));
+        refreshLog();
+      })
+      .catch((err) => serverFailed('Evaluation', err));
+  }
+
   function chooseIdea(id: string) {
     setIdeaId(id);
     setSelected(null);
@@ -330,10 +345,7 @@ export default function App({ initial, origin }: { initial: RadarData; origin: D
     if (decisions[id]) return;
     if (serverMode) {
       // The card evaluates on the page; the server stores its own copy of the evaluation.
-      server
-        .evaluateIdea(id)
-        .then(refreshLog)
-        .catch((err) => serverFailed('Evaluation', err));
+      evaluateOnServer(id);
       return;
     }
     const next = ideaList.find((i) => i.id === id)!;
@@ -361,7 +373,10 @@ export default function App({ initial, origin }: { initial: RadarData; origin: D
     const id = idea.id;
     return server
       .draft(id)
-      .then((drafted) => setIdeaList((all) => all.map((i) => (i.id === id ? toIdea(drafted) : i))))
+      .then((drafted) => {
+        setIdeaList((all) => all.map((i) => (i.id === id ? toIdea(drafted) : i)));
+        return evaluateOnServer(id); // new tickets, new effort estimate
+      })
       .finally(() => {
         refreshLog();
         server.claudeBudget().then(setClaudeBudget, () => {});
@@ -600,6 +615,7 @@ export default function App({ initial, origin }: { initial: RadarData; origin: D
                   decision={decision}
                   onToggleAssumption={toggleAssumption}
                   onDecide={decide}
+                  effort={serverMode ? efforts[idea.id] : undefined}
                   claude={serverMode && !serverReadOnly && claudeBudget ? { budget: claudeBudget, onDraft: draftWithClaude } : undefined}
                 />
               )}

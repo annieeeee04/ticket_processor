@@ -44,6 +44,24 @@ def main() -> None:
     except SeedRefused:
         print("Demo data already loaded (python -m app.seed --reset to reload).")
 
+    # The effort model: databases from before milestone 5 get the ticket history, and the
+    # first start trains a model (a few seconds) so evaluations can use it.
+    from sqlalchemy import func, select
+
+    from app.effort import active_model
+    from app.seed import seed_ticket_history
+    from app.tables import past_tickets
+
+    with get_engine().begin() as conn:
+        if not conn.execute(select(func.count()).select_from(past_tickets)).scalar_one():
+            print("Loaded", seed_ticket_history(conn), "finished tickets for the effort model")
+        has_model = active_model(conn) is not None
+    if not has_model:
+        from app.train import train
+
+        result = train(get_engine())
+        print("Trained effort model", result["version"], "promoted" if result["promoted"] else "NOT promoted")
+
     import uvicorn
 
     uvicorn.run("app.main:app", host="127.0.0.1", port=8000)

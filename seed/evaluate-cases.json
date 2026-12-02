@@ -33,10 +33,11 @@
           }
         ],
         "revenue": {
-          "low": 110000,
-          "high": 150000
+          "low": 100000,
+          "high": 174000
         },
         "weeks": 6,
+        "weeksP90": null,
         "feasibility": "Medium",
         "risks": [
           "usage_events is being migrated from MongoDB to Databricks"
@@ -68,10 +69,11 @@
           }
         ],
         "revenue": {
-          "low": 110000,
-          "high": 150000
+          "low": 100000,
+          "high": 174000
         },
         "weeks": 6,
+        "weeksP90": null,
         "feasibility": "Medium",
         "risks": [
           "usage_events is being migrated from MongoDB to Databricks"
@@ -100,10 +102,11 @@
           }
         ],
         "revenue": {
-          "low": 110000,
-          "high": 150000
+          "low": 100000,
+          "high": 174000
         },
         "weeks": 6,
+        "weeksP90": null,
         "feasibility": "Low",
         "risks": [
           "usage_events is being migrated from MongoDB to Databricks",
@@ -136,10 +139,11 @@
           }
         ],
         "revenue": {
-          "low": 110000,
-          "high": 150000
+          "low": 100000,
+          "high": 174000
         },
         "weeks": 6,
+        "weeksP90": null,
         "feasibility": "Low",
         "risks": [
           "usage_events is being migrated from MongoDB to Databricks",
@@ -157,7 +161,7 @@
         "similar": [
           {
             "project": "H-06",
-            "score": 1
+            "score": 1.0
           },
           {
             "project": "H-05",
@@ -169,14 +173,15 @@
           }
         ],
         "revenue": {
-          "low": 0,
-          "high": 12000
+          "low": 4000,
+          "high": 15000
         },
         "weeks": 4,
+        "weeksP90": null,
         "feasibility": "High",
         "risks": [],
         "recommendation": "pass",
-        "reason": "Similar projects earned $0–$12k a year, below the $50k bar for about 4 engineering weeks."
+        "reason": "Similar projects point to $4k–$15k a year, below the $50k bar for about 4 engineering weeks."
       }
     },
     {
@@ -189,7 +194,7 @@
         "similar": [
           {
             "project": "H-06",
-            "score": 1
+            "score": 1.0
           },
           {
             "project": "H-05",
@@ -201,14 +206,15 @@
           }
         ],
         "revenue": {
-          "low": 0,
-          "high": 12000
+          "low": 4000,
+          "high": 15000
         },
         "weeks": 4,
+        "weeksP90": null,
         "feasibility": "High",
         "risks": [],
         "recommendation": "pass",
-        "reason": "Similar projects earned $0–$12k a year, below the $50k bar for about 4 engineering weeks."
+        "reason": "Similar projects point to $4k–$15k a year, below the $50k bar for about 4 engineering weeks."
       }
     },
     {
@@ -219,7 +225,7 @@
         "similar": [
           {
             "project": "H-06",
-            "score": 1
+            "score": 1.0
           },
           {
             "project": "H-05",
@@ -231,14 +237,15 @@
           }
         ],
         "revenue": {
-          "low": 0,
-          "high": 12000
+          "low": 4000,
+          "high": 15000
         },
         "weeks": 4,
+        "weeksP90": null,
         "feasibility": "High",
         "risks": [],
         "recommendation": "pass",
-        "reason": "Similar projects earned $0–$12k a year, below the $50k bar for about 4 engineering weeks."
+        "reason": "Similar projects point to $4k–$15k a year, below the $50k bar for about 4 engineering weeks."
       }
     },
     {
@@ -251,7 +258,7 @@
         "similar": [
           {
             "project": "H-06",
-            "score": 1
+            "score": 1.0
           },
           {
             "project": "H-05",
@@ -263,14 +270,15 @@
           }
         ],
         "revenue": {
-          "low": 0,
-          "high": 12000
+          "low": 4000,
+          "high": 15000
         },
         "weeks": 4,
+        "weeksP90": null,
         "feasibility": "High",
         "risks": [],
         "recommendation": "pass",
-        "reason": "Similar projects earned $0–$12k a year, below the $50k bar for about 4 engineering weeks."
+        "reason": "Similar projects point to $4k–$15k a year, below the $50k bar for about 4 engineering weeks."
       }
     },
     {
@@ -281,6 +289,7 @@
         "similar": [],
         "revenue": null,
         "weeks": null,
+        "weeksP90": null,
         "feasibility": "High",
         "risks": [],
         "recommendation": "insufficient",
@@ -295,6 +304,7 @@
         "similar": [],
         "revenue": null,
         "weeks": null,
+        "weeksP90": null,
         "feasibility": "High",
         "risks": [],
         "recommendation": "insufficient",
@@ -309,6 +319,7 @@
         "similar": [],
         "revenue": null,
         "weeks": null,
+        "weeksP90": null,
         "feasibility": "High",
         "risks": [],
         "recommendation": "insufficient",
@@ -323,6 +334,136 @@
         "similar": [],
         "revenue": null,
         "weeks": null,
+        "weeksP90": null,
+        "feasibility": "High",
+        "risks": [],
+        "recommendation": "insufficient",
+        "reason": "Fewer than 2 similar shipped projects. The PM needs to add customer demand data before an estimate is useful."
+      }
+    },
+    {
+      "idea": "usage-alerts",
+      "catalog": "seed",
+      "confirmed": [
+        true,
+        true
+      ],
+      "effort": {
+        "p50Weeks": 4.5,
+        "p90Weeks": 7
+      },
+      "evaluation": {
+        "similar": [
+          {
+            "project": "H-01",
+            "score": 0.75
+          },
+          {
+            "project": "H-02",
+            "score": 0.4
+          },
+          {
+            "project": "H-03",
+            "score": 0.4
+          }
+        ],
+        "revenue": {
+          "low": 100000,
+          "high": 174000
+        },
+        "weeks": 4.5,
+        "weeksP90": 7,
+        "feasibility": "Medium",
+        "risks": [
+          "usage_events is being migrated from MongoDB to Databricks"
+        ],
+        "recommendation": "go",
+        "reason": "Revenue clears the bar and all assumptions are confirmed."
+      }
+    },
+    {
+      "idea": "invoice-themes",
+      "catalog": "seed",
+      "confirmed": [],
+      "effort": {
+        "p50Weeks": 3.5,
+        "p90Weeks": 5
+      },
+      "evaluation": {
+        "similar": [
+          {
+            "project": "H-06",
+            "score": 1.0
+          },
+          {
+            "project": "H-05",
+            "score": 0.5
+          },
+          {
+            "project": "H-07",
+            "score": 0.25
+          }
+        ],
+        "revenue": {
+          "low": 4000,
+          "high": 15000
+        },
+        "weeks": 3.5,
+        "weeksP90": 5,
+        "feasibility": "High",
+        "risks": [],
+        "recommendation": "pass",
+        "reason": "Similar projects point to $4k–$15k a year, below the $50k bar for about 3.5 engineering weeks."
+      }
+    },
+    {
+      "idea": "invoice-themes",
+      "catalog": "drop-feature",
+      "confirmed": [],
+      "effort": {
+        "p50Weeks": 4,
+        "p90Weeks": 6.5
+      },
+      "evaluation": {
+        "similar": [
+          {
+            "project": "H-06",
+            "score": 1.0
+          },
+          {
+            "project": "H-05",
+            "score": 0.5
+          },
+          {
+            "project": "H-07",
+            "score": 0.25
+          }
+        ],
+        "revenue": {
+          "low": 4000,
+          "high": 15000
+        },
+        "weeks": 4,
+        "weeksP90": 6.5,
+        "feasibility": "High",
+        "risks": [],
+        "recommendation": "pass",
+        "reason": "Similar projects point to $4k–$15k a year, below the $50k bar for about 4 engineering weeks."
+      }
+    },
+    {
+      "idea": "no-history",
+      "catalog": "seed",
+      "confirmed": [],
+      "effort": {
+        "p50Weeks": 2,
+        "p90Weeks": 3
+      },
+      "evaluation": {
+        "similar": [],
+        "revenue": null,
+        "weeks": 2,
+        "weeksP90": 3,
         "feasibility": "High",
         "risks": [],
         "recommendation": "insufficient",

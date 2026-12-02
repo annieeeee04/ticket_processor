@@ -91,15 +91,22 @@ A low-cost backend design (Lambda + Neon Postgres + Claude, about $1 a month fix
 
 ## How the estimate works
 
-`src/evaluate.ts` scores each past project by tag overlap (Jaccard) with the idea, keeps shipped
-projects above 25% similarity, and uses the top three:
+`src/evaluate.ts` (and its twin `backend/app/evaluate.py`) scores each past project by tag overlap
+(Jaccard) with the idea, keeps shipped projects above 25% similarity, and uses the top three:
 
-- **Revenue range:** min to max annual revenue of those projects.
-- **Effort:** their average engineering weeks.
+- **Revenue range:** their annual revenue, weighted by similarity: the weighted mean ± the weighted
+  spread, plus a margin that is wider when fewer projects count.
+- **Effort:** with the backend, an **effort model** trained on about 1,800 finished tickets predicts
+  each ticket's likely (P50) and cautious (P90) days; the idea's effort is the longest chain through
+  the tickets' "after" links. Offline, it is the average weeks of the similar projects.
 - **Feasibility:** starts at High; drops a level if a dependency is mid-migration or a similar
   project was cancelled.
 - **Recommendation:** Pass if the best case is under $50k/year; otherwise Validate first until every
   assumption is confirmed; then Go. Fewer than two similar projects means “Not enough information”.
+
+The backend trains the effort model on first start (`scripts/dev.py`); retrain with
+`cd backend && uv run python -m app.train`. A new model is used only if it beats a simple per-area
+baseline on held-out past projects.
 
 ## Project layout
 

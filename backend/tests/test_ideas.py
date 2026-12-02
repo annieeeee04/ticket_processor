@@ -55,7 +55,9 @@ def test_evaluation_matches_the_shared_cases_and_is_stored(demo: TestClient):
     want = expected("usage-alerts", [])
     assert ev["recommendation"] == want["recommendation"] and ev["revenue"] == want["revenue"]
     assert ev["feasibility"] == want["feasibility"] and ev["reason"] == want["reason"]
-    assert ev["similar"] == want["similar"] and ev["modelVersion"] == "rules-v1"
+    assert (
+        ev["similar"] == want["similar"] and ev["modelVersion"] == "rules-v2"
+    )  # no effort model trained in this database
     stored = next(i for i in demo.get("/api/ideas").json() if i["id"] == "usage-alerts")["evaluation"]
     assert stored["id"] == ev["id"]
     assert kinds(demo)[0] == "idea.evaluated"
@@ -121,7 +123,7 @@ def test_submitting_a_new_idea(demo: TestClient):
     # Its tags overlap two shipped projects by 0.25, the similarity threshold.
     ev = demo.post(f"/api/ideas/{idea['id']}/evaluate").json()
     assert [s["project"] for s in ev["similar"]] == ["H-01", "H-04"]
-    assert ev["revenue"] == {"low": 60_000, "high": 150_000}
+    assert ev["revenue"] == {"low": 41_000, "high": 169_000}  # $60k and $150k disagree: a wide range
 
     unlike = demo.post(
         "/api/ideas", json={"title": "Quantum ledger", "pitch": "New.", "tags": ["quantum"]}

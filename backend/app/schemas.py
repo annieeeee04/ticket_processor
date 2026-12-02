@@ -115,11 +115,28 @@ class SimilarOut(Out):
     score: float
 
 
+class TicketEffortOut(Out):
+    id: str
+    p50_days: float
+    p90_days: float
+
+
+class EffortOut(Out):
+    """The effort model's estimate: the critical path through the idea's tickets."""
+
+    model: str  # model_versions.version
+    p50_weeks: float
+    p90_weeks: float
+    tickets: list[TicketEffortOut]
+
+
 class EvaluationOut(Out):
     id: int
     model_version: str
     revenue: Revenue | None = None
-    weeks: int | None = None
+    weeks: float | None = None  # P50 when the effort model is used
+    weeks_p90: float | None = None
+    effort: EffortOut | None = None
     feasibility: Literal["High", "Medium", "Low"]
     recommendation: Literal["go", "validate", "pass", "insufficient"]
     reason: str
@@ -180,3 +197,14 @@ class BudgetOut(Out):
     model: str
     spent_usd: float  # this calendar month (UTC)
     cap_usd: float
+
+
+class ModelOut(Out):
+    """A trained model in the registry (GET /api/models)."""
+
+    version: str
+    name: str
+    trained_at: datetime
+    rows: int
+    promoted: bool
+    metrics: dict

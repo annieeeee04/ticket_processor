@@ -23,10 +23,15 @@ CATALOGS = {"seed": SEED["sources"], "drop-feature": apply_upstream(DROP["op"], 
 @pytest.mark.parametrize(
     "case",
     SHARED["cases"],
-    ids=[f"{c['idea']}-{c['catalog']}-{len(c['confirmed'])}" for c in SHARED["cases"]],
+    ids=[
+        f"{c['idea']}-{c['catalog']}-{len(c['confirmed'])}{'-effort' if 'effort' in c else ''}"
+        for c in SHARED["cases"]
+    ],
 )
 def test_shared_case(case):
-    ev = evaluate_idea(IDEAS[case["idea"]], SEED["history"], CATALOGS[case["catalog"]], case["confirmed"])
+    ev = evaluate_idea(
+        IDEAS[case["idea"]], SEED["history"], CATALOGS[case["catalog"]], case["confirmed"], case.get("effort")
+    )
     ev["similar"] = [{"project": s["project"]["id"], "score": s["score"]} for s in ev["similar"]]
     assert ev == case["evaluation"]
 

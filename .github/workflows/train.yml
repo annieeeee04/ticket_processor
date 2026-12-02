@@ -1,0 +1,41 @@
+name: Train effort model
+
+# Retrains the effort model on the finished tickets in the deployed database and registers it.
+# The API uses the newest model that beat the per-area baseline on held-out projects, so a bad
+# run changes nothing (the job fails so you notice). Runs weekly and on demand; skipped until a
+# repository secret DATABASE_URL is set (Neon). No approval step: it only adds a model row.
+
+on:
+  schedule:
+    - cron: '0 6 * * 1' # Mondays 06:00 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: train-effort-model
+  cancel-in-progress: false
+
+jobs:
+  train:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    env:
+      DATABASE_URL: ${{ secrets.DATABASE_URL }}
+    steps:
+      - name: Skip when no database is configured yet
+        if: env.DATABASE_URL == ''
+        working-directory: .
+        run: echo "::notice::DATABASE_URL is not set; nothing to train against yet."
+      - uses: actions/checkout@v4
+        if: env.DATABASE_URL != ''
+      - uses: astral-sh/setup-uv@v5
+        if: env.DATABASE_URL != ''
+        with:
+          enable-cache: true
+      - name: Train, score on held-out projects, register
+        if: env.DATABASE_URL != ''
+        run: uv run --locked --group train python -m app.train
