@@ -1,10 +1,11 @@
 import json
 import time
 from collections.abc import Iterator
-from typing import Annotated
+from datetime import datetime
+from typing import Annotated, Literal
 from urllib.parse import parse_qs
 
-from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request
+from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 from mangum import Mangum
 from sqlalchemy import Connection, Engine, select, text
@@ -251,9 +252,20 @@ def list_models(conn: Conn):
 
 
 @api.get("/events", response_model=list[EventOut], response_model_exclude_none=True)
-def list_events(conn: Conn, limit: int = 200):
-    """The activity log, newest first."""
-    return events.list_events(conn, min(max(limit, 1), 500))
+def list_events(
+    conn: Conn,
+    limit: Annotated[int, Query(ge=1, le=events.MAX_PAGE)] = events.PAGE,
+    q: Annotated[str | None, Query(max_length=200, description="Words that must all appear")] = None,
+    since: datetime | None = None,
+    until: datetime | None = None,
+    actor: Literal["system", "agent", "you", "upstream"] | None = None,
+    before: Annotated[int | None, Query(description="Older than this id: the next page")] = None,
+    after: Annotated[int | None, Query(description="Newer than this id: only what's new")] = None,
+):
+    """The activity log, newest first, a page at a time, optionally filtered."""
+    return events.list_events(
+        conn, limit, q=q, since=since, until=until, actor=actor, before=before, after=after
+    )
 
 
 # ── Demo: the simulated upstream team ───────────────────────────────────────────

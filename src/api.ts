@@ -109,6 +109,17 @@ export interface ClaudeBudget {
   capUsd: number;
 }
 
+/** Filters and paging for GET /api/events. */
+export interface EventQuery {
+  q?: string;
+  since?: string;
+  until?: string;
+  actor?: string;
+  limit?: number;
+  before?: number;
+  after?: number;
+}
+
 /** One line of the activity log (GET /api/events). */
 export interface ServerEvent {
   id: number;
@@ -133,7 +144,13 @@ export const server = {
   draft: (id: string) => call<ServerIdea>('POST', `/api/ideas/${id}/draft`, undefined, 120000),
   models: () => call<ServerModel[]>('GET', '/api/models'),
   claudeBudget: () => call<ClaudeBudget>('GET', '/api/claude/budget'),
-  events: () => call<ServerEvent[]>('GET', '/api/events'),
+  /** A page of the log, newest first. `before` pages back; `after` gets only what is newer. */
+  events: (params: EventQuery = {}) => {
+    const qs = new URLSearchParams(
+      Object.entries(params).flatMap(([k, v]) => (v === undefined || v === '' ? [] : [[k, String(v)]])),
+    ).toString();
+    return call<ServerEvent[]>('GET', `/api/events${qs ? `?${qs}` : ''}`);
+  },
   scan: () => call<{ scannedAt: string; alerts: ServerAlert[]; sources: Source[] }>('POST', '/api/watcher/scan'),
   alerts: () => call<ServerAlert[]>('GET', '/api/alerts'),
   upstreamActions: () => call<ServerUpstreamAction[]>('GET', '/api/sim/upstream'),
