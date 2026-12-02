@@ -123,6 +123,22 @@ Built in stages. Each stage is useful on its own and is checked against held-out
 | 3. Revenue range | What similar projects earned | Similarity-weighted range from the neighbours, widened when neighbours disagree or are few | Same code in the API and the browser |
 | 4. Feasibility | How risky the plan is | Rules first (missing columns, migrations, cancelled look-alikes, as today), then a classifier once enough outcomes exist | Lambda |
 
+### Measuring accuracy
+
+`app/train.py` trains on older projects and tests on the newest 20% (a time-based split: trained in the past, used afterwards, like production). Three candidates are compared every time: the **per-area typical time** (no learning), a **linear model on log days** and **gradient-boosted trees**.
+
+| Metric | Level | Why |
+| --- | --- | --- |
+| Pinball (quantile) loss, P50 and P90, vs the per-area baseline | ticket | **Decides promotion.** The proper score for quantile estimates; a model must beat the baseline on both |
+| MAE (days / weeks) | ticket, project | "Off by how much on average", in units a PM uses |
+| PRED(25) | ticket, project | Share of P50 estimates within ±25% of the actual; a classic software-estimation metric |
+| P90 coverage | ticket, project | Share that finished within P90: about 90% is calibrated, near 100% means too cautious |
+| R² | ticket | Stored for reference only: it compares with guessing the overall mean, and mixing areas inflates it |
+
+Project level is the critical path through each held-out project's tickets, estimated vs actual: that is what a PM decides on. When two learned models are within 2%, the simpler one is kept. The console shows all of this under **How accurate is the effort estimate?**
+
+On the demo data the linear model on log days and the trees tie (the fictional durations are built by multiplying factors, exactly what the log-linear model assumes), so the linear one is used: projects off by 1.28 weeks on average versus 1.71 for the baseline, 88% within ±25%. Project-level P90 coverage is 100% for every model: adding up each ticket's P90 along the critical path is too cautious, and is the next thing to improve (for example by simulating the path from the ticket distributions).
+
 **Honest limits.** Effort can be learned well: there are thousands of tickets. Revenue cannot be learned with much confidence: there are usually only dozens to hundreds of projects with revenue attached. So revenue stays a range with the projects it came from, never a single number. Every evaluation stores its `model_version` so an estimate can be explained later.
 
 ## Claude: drafting tickets and previews

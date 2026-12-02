@@ -1,15 +1,17 @@
 """Stage 2 of docs/BACKEND.md: how long tickets take, learned from finished tickets.
 
-Training (app/train.py) fits gradient-boosted quantile regression for the median (P50) and
-the 90th percentile (P90) of a ticket's actual days. The fitted trees are stored as plain
-JSON in `model_versions`, so predicting needs only this file: no scikit-learn or numpy at
-runtime, which keeps the API small enough for Lambda.
+Training (app/train.py) compares candidate models for the median (P50) and the 90th
+percentile (P90) of a ticket's actual days and keeps the best one: gradient-boosted trees
+("gbr") or a linear model on log days ("loglinear"). Either is stored as plain JSON in
+`model_versions`, so predicting needs only this file: no scikit-learn or numpy at runtime,
+which keeps the API small enough for Lambda.
 
 An idea's effort is the longest chain of its tickets through the "after" links (the
 critical path), once with P50 days and once with P90 days. Using P90 for every ticket on the
 chain is deliberately cautious: it is a "could take this long" figure, not a forecast.
 """
 
+import math
 from typing import Any
 
 from sqlalchemy import Connection, select
@@ -65,15 +67,18 @@ def _tree_value(tree: dict[str, list], x: list[float]) -> float:
     return tree["value"][node]
 
 
-def predict(model: dict[str, Any], x: list[float]) -> float:
-    """Same result as sklearn's GradientBoostingRegressor.predict for one row."""
-    return model["init"] + model["learningRate"] * sum(_tree_value(t, x) for t in model["trees"])
+def predict(part: dict[str, Any], x: list[float], kind: str = "gbr") -> float:
+    """One quantile's prediction for one row. Matches scikit-learn's predict for the same model."""
+    if kind == "loglinear":
+        return math.exp(part["intercept"] + sum(c * v for c, v in zip(part["coef"], x, strict=True)))
+    return part["init"] + part["learningRate"] * sum(_tree_value(t, x) for t in part["trees"])
 
 
 def ticket_days(model: dict[str, Any], shaped: dict[str, Any]) -> tuple[float, float]:
     x = features(shaped)
-    p50 = max(0.5, predict(model["p50"], x))
-    p90 = max(p50, predict(model["p90"], x))  # quantiles can cross for odd inputs; keep P90 ≥ P50
+    kind = model.get("kind", "gbr")
+    p50 = max(0.5, predict(model["p50"], x, kind))
+    p90 = max(p50, predict(model["p90"], x, kind))  # quantiles can cross for odd inputs; keep P90 ≥ P50
     return round(p50, 1), round(p90, 1)
 
 

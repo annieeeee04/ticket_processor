@@ -67,6 +67,31 @@ export interface ServerEffort {
   tickets: { id: string; p50Days: number; p90Days: number }[];
 }
 
+/** How one candidate model did on the held-out (newest) projects. */
+export interface CandidateScore {
+  pinballP50: number;
+  pinballP90: number;
+  maeDays: number;
+  pred25: number;
+  p90Coverage: number;
+  r2: number;
+  project: { maeWeeks: number; pred25: number; p90Coverage: number };
+}
+
+/** A trained model in the registry (GET /api/models). */
+export interface ServerModel {
+  version: string;
+  name: string;
+  trainedAt: string;
+  rows: number;
+  promoted: boolean;
+  metrics: {
+    split?: { kind: string; testFrom: string; trainRows: number; testRows: number; testProjects: number };
+    candidates?: Record<string, CandidateScore>;
+    chosen?: string | null;
+  };
+}
+
 /** A stored evaluation (POST /api/ideas/:id/evaluate). */
 export interface ServerEvaluation {
   id: number;
@@ -106,6 +131,7 @@ export const server = {
     call<{ idea: ServerIdea; published: string[] }>('POST', `/api/ideas/${id}/decision`, { decision }),
   // Claude can take a while (and retries once on a bad plan), so this one waits longer.
   draft: (id: string) => call<ServerIdea>('POST', `/api/ideas/${id}/draft`, undefined, 120000),
+  models: () => call<ServerModel[]>('GET', '/api/models'),
   claudeBudget: () => call<ClaudeBudget>('GET', '/api/claude/budget'),
   events: () => call<ServerEvent[]>('GET', '/api/events'),
   scan: () => call<{ scannedAt: string; alerts: ServerAlert[]; sources: Source[] }>('POST', '/api/watcher/scan'),

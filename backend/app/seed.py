@@ -65,6 +65,8 @@ def seed_ticket_history(conn: Connection) -> int:
                 "sources_read": t["sourcesRead"],
                 "reads_migrating": t["readsMigrating"],
                 "after_count": t["after"],
+                "after_ids": t["afterIds"],
+                "finished_on": t["finishedOn"],
                 "actual_days": t["actualDays"],
             }
             for t in finished

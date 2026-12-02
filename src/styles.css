@@ -257,3 +257,8 @@ button.link { background: none; border: none; padding: 0; color: #b6a4ff; text-d
 .new-idea input:focus, .new-idea textarea:focus { outline: 2px solid var(--accent); outline-offset: 0; }
 .form-error { color: #f87171; font-size: 13px; }
 .evidence td.days { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.small { font-size: 13px; margin: 8px 0; }
+.accuracy th, .accuracy td { font-size: 12.5px; white-space: nowrap; }
+.accuracy td:first-child { white-space: normal; }
+.accuracy tr.chosen td { color: var(--text); font-weight: 600; }
+.accuracy th[colspan] { text-align: center; border-bottom: none; }

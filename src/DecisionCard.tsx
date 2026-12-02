@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import type { ClaudeBudget, ServerEffort } from './api';
+import type { ClaudeBudget, ServerEffort, ServerModel } from './api';
 import { AREA_SHORT, type HistoricalProject, type Idea, type Source } from './data';
 import { evaluateIdea, formatUsd, MIN_ANNUAL_REVENUE, type Recommendation } from './evaluate';
 
@@ -15,6 +15,8 @@ interface Props {
   onDecide: (decision: Decision, recommendation: Recommendation) => void;
   /** Only with the backend: the effort model's P50 / P90 estimate for this idea's tickets. */
   effort?: ServerEffort;
+  /** The effort model in use and how it scored on held-out projects. */
+  effortModel?: ServerModel;
   /** Only with the backend: Claude drafts the build tickets. */
   claude?: { budget: ClaudeBudget; onDraft: () => Promise<void> };
 }
@@ -75,7 +77,72 @@ const DECISION_LABEL: Record<Decision, string> = {
   pass: 'Passed — kept on record',
 };
 
-export function DecisionCard({ idea, history, sources, confirmed, decision, onToggleAssumption, onDecide, claude, effort }: Props) {
+const CANDIDATE_LABEL: Record<string, string> = {
+  baseline: 'Per-area typical time (no learning)',
+  loglinear: 'Linear model on log days',
+  gbr: 'Gradient-boosted trees',
+};
+
+const pct = (x: number) => `${Math.round(x * 100)}%`;
+
+/** How well each candidate predicted the newest past projects, so a PM can judge the estimate. */
+function ModelAccuracy({ model }: { model: ServerModel }) {
+  const { split, candidates, chosen } = model.metrics;
+  if (!split || !candidates) return null;
+  return (
+    <details>
+      <summary>How accurate is the effort estimate?</summary>
+      <p className="muted small">
+        Trained on {split.trainRows} finished tickets from before {split.testFrom}, then tested on the {split.testProjects} newest
+        projects ({split.testRows} tickets) it had never seen. The estimate on this card uses{' '}
+        <strong>{CANDIDATE_LABEL[chosen ?? ''] ?? model.version}</strong>.
+      </p>
+      <table className="evidence accuracy">
+        <thead>
+          <tr>
+            <th rowSpan={2}>Model</th>
+            <th colSpan={3}>Whole project (what you decide on)</th>
+            <th colSpan={3}>Single ticket</th>
+          </tr>
+          <tr>
+            <th title="Average gap between the likely (P50) estimate and the actual length">Off by</th>
+            <th title="Share of likely (P50) estimates within ±25% of the actual">Within ±25%</th>
+            <th title="Share that finished within the cautious (P90) estimate; about 90% is right, much more means too cautious">Within P90</th>
+            <th>Off by</th>
+            <th>Within ±25%</th>
+            <th>Within P90</th>
+          </tr>
+        </thead>
+        <tbody>
+          {/* Simplest first (Postgres JSONB doesn't keep key order). */}
+          {Object.entries(candidates)
+            .sort(([a], [b]) => Object.keys(CANDIDATE_LABEL).indexOf(a) - Object.keys(CANDIDATE_LABEL).indexOf(b))
+            .map(([kind, s]) => (
+            <tr key={kind} className={kind === chosen ? 'chosen' : ''}>
+              <td>
+                {CANDIDATE_LABEL[kind] ?? kind}
+                {kind === chosen ? ' ✓' : ''}
+              </td>
+              <td>{s.project.maeWeeks} wk</td>
+              <td>{pct(s.project.pred25)}</td>
+              <td>{pct(s.project.p90Coverage)}</td>
+              <td>{s.maeDays} d</td>
+              <td>{pct(s.pred25)}</td>
+              <td>{pct(s.p90Coverage)}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <p className="fineprint">
+        A model is used only if it beats the per-area typical time on held-out projects (quantile loss); when two are about
+        as good, the simpler one is kept. R² is not used: it compares with guessing the overall average, a bar that is too
+        easy here. Sample data only.
+      </p>
+    </details>
+  );
+}
+
+export function DecisionCard({ idea, history, sources, confirmed, decision, onToggleAssumption, onDecide, claude, effort, effortModel }: Props) {
   const ev = evaluateIdea(idea, history, sources, confirmed, effort);
   const ticketDays = new Map(effort?.tickets.map((t) => [t.id, t]));
   const finished = decision === 'go' || decision === 'pass';
@@ -186,6 +253,8 @@ export function DecisionCard({ idea, history, sources, confirmed, decision, onTo
           </tbody>
         </table>
       </details>
+
+      {effort && effortModel && <ModelAccuracy model={effortModel} />}
 
       <details>
         <summary>Evidence: similar past projects</summary>

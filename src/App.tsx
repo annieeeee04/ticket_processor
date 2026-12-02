@@ -8,6 +8,7 @@ import {
   type ServerEffort,
   type ServerEvent,
   type ServerIdea,
+  type ServerModel,
   type ServerUpstreamAction,
 } from './api';
 import { applyUpstream, AREA_ORDER, AREA_SHORT, IDEAS, UPSTREAM_ACTIONS, type Idea, type RadarData, type Source, type Ticket } from './data';
@@ -142,6 +143,7 @@ export default function App({ initial, origin }: { initial: RadarData; origin: D
   const [claudeBudget, setClaudeBudget] = useState<ClaudeBudget | null>(null);
   // The server's effort model estimate per idea (API mode only; offline uses past projects' weeks).
   const [efforts, setEfforts] = useState<Record<string, ServerEffort | undefined>>({});
+  const [effortModel, setEffortModel] = useState<ServerModel | undefined>();
   const idea = ideaList.find((i) => i.id === ideaId) ?? null;
   const decision = ideaId ? decisions[ideaId] : undefined;
 
@@ -250,6 +252,7 @@ export default function App({ initial, origin }: { initial: RadarData; origin: D
       })
       .catch((err) => serverFailed('Loading alerts', err));
     server.claudeBudget().then(setClaudeBudget, () => setClaudeBudget(null));
+    server.models().then((list) => setEffortModel(list.find((m) => m.name === 'effort' && m.promoted)), () => {});
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   function scan() {
@@ -616,6 +619,7 @@ export default function App({ initial, origin }: { initial: RadarData; origin: D
                   onToggleAssumption={toggleAssumption}
                   onDecide={decide}
                   effort={serverMode ? efforts[idea.id] : undefined}
+                  effortModel={effortModel}
                   claude={serverMode && !serverReadOnly && claudeBudget ? { budget: claudeBudget, onDraft: draftWithClaude } : undefined}
                 />
               )}
