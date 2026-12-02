@@ -86,6 +86,32 @@ No AWS keys are stored in GitHub: the workflow signs in with OIDC, and the role 
 3. **Settings → Branches → Add branch ruleset** for `main`: require a pull request before merging, require the status checks `Branch name and version`, `Type check, test and build`, `Backend lint, migrations and tests` and `Docker image builds`, and block force pushes.
 4. **Settings → General → Pull Requests**: turn on **Automatically delete head branches**, so feature branches are removed after merge.
 
+### 3. The backend (optional; about $0 a month at demo traffic)
+
+Until this is done, releases deploy the frontend only and the site shows the bundled sample. Afterwards, every release also uploads the API to Lambda, migrates the database and checks `/api/health`.
+
+**What gets created** (all in the same stack, behind `EnableApi`): one Lambda function (`ticket-radar-api`) that serves `/api/*`, runs the watcher every 15 minutes and applies migrations; an HTTP API in front of it (throttled to 10 requests a second); a CloudFront route so `/api/*` is served from the same address as the site; an error alarm; and, with `AlertEmail`, an AWS budget that emails you at $5 and $10.
+
+1. **Database (Neon, free plan, no card).** Sign up at neon.tech, create a project in an AWS US East region, and copy the **pooled** connection string (the host contains `-pooler`; it suits Lambda's many short connections). It looks like `postgresql://user:password@ep-…-pooler.us-east-1.aws.neon.tech/neondb?sslmode=require`.
+2. **Secrets (AWS Systems Manager → Parameter Store, us-east-1).** Create:
+
+   | Name | Type | Value |
+   | --- | --- | --- |
+   | `/ticket-radar/DATABASE_URL` | SecureString | the Neon connection string |
+   | `/ticket-radar/ANTHROPIC_API_KEY` | SecureString | optional: turns on Claude drafting (capped by `CLAUDE_MONTHLY_BUDGET_USD`, $5) |
+   | `/ticket-radar/SLACK_WEBHOOK_URL`, `/ticket-radar/SLACK_SIGNING_SECRET` | SecureString | optional: Slack alerts and buttons |
+   | `/ticket-radar/SITE_URL` | String | optional: the site address, for links in Slack messages |
+
+   The function reads them when it starts; nothing secret is stored in GitHub or in the template. Change one later and the next cold start picks it up (or re-run a release).
+3. **Turn on the backend.** CloudFormation → the `ticket-radar` stack → **Update** → **Replace current template** → upload `infra/cloudformation.yml`. Set `EnableApi` to `true`. `DemoWrites` (default `true`) lets visitors decide ideas, simulate changes and reset the demo; there is no login yet, so set it to `false` for a read-only site. Set `AlertEmail` for the budget emails. Tick the IAM acknowledgement and update. The CloudFront change takes a few minutes.
+4. **GitHub variable** `API_FUNCTION_NAME` = the stack output `ApiFunctionName`.
+5. **Ship a release.** The deploy uploads the API, runs `{"task": "migrate"}` (Alembic migrations; on an empty database it also loads the fictional demo data and ticket history), publishes the frontend, then checks that `/api/health` reports the new version with the database reachable. The page header switches from **Offline sample** to **API**.
+6. **Effort model (optional).** Add the same connection string as the repository secret `DATABASE_URL`, then run **Actions → Train effort model**. It also runs weekly. Without a model, evaluations use past projects' weeks.
+
+**Rollback** redeploys an older version's API code too. Migrations only move forward, so an older API runs against the newer schema; every migration so far only adds tables and columns, which older code ignores.
+
+**Known limits:** API Gateway stops a request after 30 seconds, so a Claude draft that needs its retry can time out (the draft is then simply not saved; try again). The first request after an idle spell takes a few seconds while Lambda and Neon wake up.
+
 ## Moving to containers later
 
 Every release publishes `ghcr.io/annieeeee04/ticket_processor:<version>`, an nginx image that serves the app on port 8080 with a health check on `/health.json`. When the app gets a backend, the same image can run on ECS Fargate or on EKS with Argo CD, and the deploy step changes from “upload to S3” to “roll out the new image”.

@@ -90,10 +90,13 @@ Work happens on `feature/<name>` or `fix/<name>` branches and reaches `main` by 
 every PR. Merging a `release/<x.y.z>` PR into `main` deploys to AWS S3 + CloudFront. See
 [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
 
-## Backend (planned)
+## Backend in production
 
-A low-cost backend design (Lambda + Neon Postgres + Claude, about $1 a month fixed) is in
-[docs/BACKEND.md](docs/BACKEND.md).
+Releases can deploy the backend too: one AWS Lambda function behind API Gateway, served at `/api/*`
+through the same CloudFront address, a 15-minute watcher schedule, and Neon Postgres, about $0 a
+month at demo traffic. Secrets stay in AWS SSM Parameter Store. It is off until you do the one-time
+setup in [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md#3-the-backend-optional-about-0-a-month-at-demo-traffic);
+the design is in [docs/BACKEND.md](docs/BACKEND.md).
 
 ## How the estimate works
 

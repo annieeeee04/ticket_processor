@@ -1,9 +1,18 @@
+import json
+import os
 from pathlib import Path
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 BACKEND_DIR = Path(__file__).resolve().parent.parent
 REPO_ROOT = BACKEND_DIR.parent
+# The fictional data. In the repo it sits next to backend/; the Lambda package carries a copy.
+SEED_DIR = BACKEND_DIR / "seed" if (BACKEND_DIR / "seed").is_dir() else REPO_ROOT / "seed"
+# Written by the release build (scripts/build_lambda.py): which version this package is.
+BUILD_FILE = BACKEND_DIR / "build.json"
+
+# Secrets in AWS SSM Parameter Store, under SSM_PREFIX (e.g. /ticket-radar/DATABASE_URL).
+SSM_SECRETS = ("DATABASE_URL", "ANTHROPIC_API_KEY", "SLACK_WEBHOOK_URL", "SLACK_SIGNING_SECRET", "SITE_URL")
 
 
 class Settings(BaseSettings):
@@ -30,4 +39,25 @@ class Settings(BaseSettings):
     claude_monthly_budget_usd: float = 5.0  # calls stop once this month's spend reaches it
 
 
+def _apply_build_info(s: Settings) -> None:
+    if BUILD_FILE.is_file() and "APP_VERSION" not in os.environ:
+        info = json.loads(BUILD_FILE.read_text())
+        s.app_version, s.app_commit = info["version"], info["commit"]
+
+
+def _load_ssm_secrets(s: Settings, prefix: str, client=None) -> None:
+    """In Lambda: read the secrets from SSM once per cold start. Missing ones stay empty (off)."""
+    if client is None:
+        import boto3  # in the Lambda runtime; not needed locally
+
+        client = boto3.client("ssm")
+    names = [f"{prefix.rstrip('/')}/{n}" for n in SSM_SECRETS]
+    found = client.get_parameters(Names=names, WithDecryption=True)["Parameters"]
+    for p in found:
+        setattr(s, p["Name"].rsplit("/", 1)[1].lower(), p["Value"])
+
+
 settings = Settings()
+_apply_build_info(settings)
+if os.environ.get("SSM_PREFIX"):
+    _load_ssm_secrets(settings, os.environ["SSM_PREFIX"])

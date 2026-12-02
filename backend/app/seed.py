@@ -17,7 +17,7 @@ from sqlalchemy import Connection, func, insert, select, text
 
 from app import events
 from app.alerting import take_snapshot
-from app.config import REPO_ROOT
+from app.config import SEED_DIR
 from app.db import get_engine
 from app.ideas import seed_ideas
 from app.tables import (
@@ -32,7 +32,7 @@ from app.tables import (
 )
 from app.ticket_history import generate as generate_ticket_history
 
-SEED_FILE = REPO_ROOT / "seed" / "demo.json"
+SEED_FILE = SEED_DIR / "demo.json"
 SEEDED_TABLES = (
     "events, decisions, evaluations, assumptions, ideas, "
     "alerts, catalog_snapshots, sim_actions, "

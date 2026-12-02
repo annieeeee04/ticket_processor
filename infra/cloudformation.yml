@@ -2,7 +2,9 @@ AWSTemplateFormatVersion: '2010-09-09'
 Description: >-
   Ticket Radar production hosting: a private S3 bucket behind CloudFront, an IAM role that
   GitHub Actions assumes with OIDC (no stored AWS keys), and a CloudWatch alarm on errors.
-  Create this stack in us-east-1, where CloudFront publishes its metrics.
+  With EnableApi, also the backend: one Lambda function behind an HTTP API, served at /api/*
+  through the same CloudFront domain, and a 15-minute schedule for the watcher. Secrets stay
+  in SSM Parameter Store. Create this stack in us-east-1, where CloudFront publishes its metrics.
 
 Parameters:
   GitHubRepo:
@@ -20,11 +22,27 @@ Parameters:
   AlertEmail:
     Type: String
     Default: ''
-    Description: Optional. Email that gets an alarm when the site returns server errors
+    Description: Optional. Email that gets an alarm when the site returns server errors, and AWS budget alerts at $5 and $10
+  EnableApi:
+    Type: String
+    AllowedValues: ['true', 'false']
+    Default: 'false'
+    Description: Create the backend (Lambda, HTTP API, schedule) and route /api/* to it. Put DATABASE_URL in SSM first (docs/DEPLOYMENT.md)
+  DemoWrites:
+    Type: String
+    AllowedValues: ['true', 'false']
+    Default: 'true'
+    Description: Let visitors use the demo's write actions (decide, simulate changes, approve alerts, reset, Claude drafting). There is no login yet
+  SsmPrefix:
+    Type: String
+    Default: /ticket-radar
+    AllowedPattern: '^/[A-Za-z0-9_.\-/]*[A-Za-z0-9_.\-]$'
+    Description: Where the backend reads its secrets in SSM Parameter Store (DATABASE_URL, ANTHROPIC_API_KEY, SLACK_WEBHOOK_URL, SLACK_SIGNING_SECRET, SITE_URL)
 
 Conditions:
   CreateOIDC: !Equals [!Ref CreateGitHubOIDCProvider, 'true']
   HasEmail: !Not [!Equals [!Ref AlertEmail, '']]
+  Api: !Equals [!Ref EnableApi, 'true']
 
 Resources:
   SiteBucket:
@@ -61,12 +79,36 @@ Resources:
         DefaultRootObject: index.html
         HttpVersion: http2and3
         PriceClass: PriceClass_100
-        Origins:
-          - Id: site
-            DomainName: !GetAtt SiteBucket.RegionalDomainName
-            OriginAccessControlId: !GetAtt OriginAccessControl.Id
-            S3OriginConfig:
-              OriginAccessIdentity: ''
+        Origins: !If
+          - Api
+          - - Id: site
+              DomainName: !GetAtt SiteBucket.RegionalDomainName
+              OriginAccessControlId: !GetAtt OriginAccessControl.Id
+              S3OriginConfig:
+                OriginAccessIdentity: ''
+            - Id: api
+              DomainName: !Sub '${HttpApi}.execute-api.${AWS::Region}.amazonaws.com'
+              CustomOriginConfig:
+                OriginProtocolPolicy: https-only
+                OriginSSLProtocols: [TLSv1.2]
+                OriginReadTimeout: 30 # API Gateway's own limit
+          - - Id: site
+              DomainName: !GetAtt SiteBucket.RegionalDomainName
+              OriginAccessControlId: !GetAtt OriginAccessControl.Id
+              S3OriginConfig:
+                OriginAccessIdentity: ''
+        # Same domain for the page and the API: no CORS, one URL.
+        CacheBehaviors: !If
+          - Api
+          - - PathPattern: /api/*
+              TargetOriginId: api
+              ViewerProtocolPolicy: https-only
+              AllowedMethods: [GET, HEAD, OPTIONS, PUT, POST, PATCH, DELETE]
+              CachedMethods: [GET, HEAD]
+              Compress: true
+              CachePolicyId: 4135ea2d-6df8-44a3-9df3-4b5a84be39ad # managed CachingDisabled
+              OriginRequestPolicyId: b689b0a8-53d0-40ab-baf2-68738e2966ac # managed AllViewerExceptHostHeader
+          - !Ref AWS::NoValue
         DefaultCacheBehavior:
           TargetOriginId: site
           ViewerProtocolPolicy: redirect-to-https
@@ -131,6 +173,17 @@ Resources:
               - Effect: Allow
                 Action: [cloudfront:CreateInvalidation, cloudfront:GetInvalidation]
                 Resource: !Sub 'arn:aws:cloudfront::${AWS::AccountId}:distribution/${Distribution}'
+        - !If
+          - Api
+          - PolicyName: deploy-api
+            PolicyDocument:
+              Version: '2012-10-17'
+              Statement:
+                # Upload new code to this one function and run its migrate task; nothing else.
+                - Effect: Allow
+                  Action: [lambda:UpdateFunctionCode, lambda:GetFunction, lambda:GetFunctionConfiguration, lambda:InvokeFunction]
+                  Resource: !GetAtt ApiFunction.Arn
+          - !Ref AWS::NoValue
 
   AlarmTopic:
     Type: AWS::SNS::Topic
@@ -159,6 +212,174 @@ Resources:
       TreatMissingData: notBreaching
       AlarmActions: !If [HasEmail, [!Ref AlarmTopic], !Ref 'AWS::NoValue']
 
+  # ── Backend (EnableApi) ──────────────────────────────────────────────────────
+
+  ApiFunctionRole:
+    Type: AWS::IAM::Role
+    Condition: Api
+    Properties:
+      Description: The Ticket Radar API Lambda
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Policies:
+        - PolicyName: read-secrets
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: ssm:GetParameters
+                Resource: !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter${SsmPrefix}/*'
+
+  ApiLogs:
+    Type: AWS::Logs::LogGroup
+    Condition: Api
+    Properties:
+      LogGroupName: !Sub '/aws/lambda/${AWS::StackName}-api'
+      RetentionInDays: 14
+
+  ApiFunction:
+    Type: AWS::Lambda::Function
+    Condition: Api
+    DependsOn: ApiLogs
+    Properties:
+      FunctionName: !Sub '${AWS::StackName}-api'
+      Description: Ticket Radar API, watcher schedule and migrations (backend/index.py)
+      Runtime: python3.12
+      Architectures: [x86_64]
+      Handler: index.handler
+      MemorySize: 512
+      Timeout: 60
+      Role: !GetAtt ApiFunctionRole.Arn
+      Environment:
+        Variables:
+          SSM_PREFIX: !Ref SsmPrefix
+          DEMO_WRITES: !Ref DemoWrites
+      # Placeholder until the first release uploads the real package.
+      Code:
+        ZipFile: |
+          import json
+          def handler(event, context):
+              return {"statusCode": 503, "headers": {"content-type": "application/json"},
+                      "body": json.dumps({"detail": "The API isn't deployed yet: ship a release."})}
+
+  HttpApi:
+    Type: AWS::ApiGatewayV2::Api
+    Condition: Api
+    Properties:
+      Name: !Sub '${AWS::StackName}-api'
+      ProtocolType: HTTP
+
+  HttpApiIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Condition: Api
+    Properties:
+      ApiId: !Ref HttpApi
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !GetAtt ApiFunction.Arn
+      PayloadFormatVersion: '2.0'
+      TimeoutInMillis: 30000
+
+  HttpApiRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Condition: Api
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: ANY /api/{proxy+}
+      Target: !Sub 'integrations/${HttpApiIntegration}'
+
+  HttpApiStage:
+    Type: AWS::ApiGatewayV2::Stage
+    Condition: Api
+    Properties:
+      ApiId: !Ref HttpApi
+      StageName: $default
+      AutoDeploy: true
+      DefaultRouteSettings: # a flood of requests can't run up the bill
+        ThrottlingRateLimit: 10
+        ThrottlingBurstLimit: 20
+
+  HttpApiInvokesFunction:
+    Type: AWS::Lambda::Permission
+    Condition: Api
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref ApiFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub 'arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:${HttpApi}/*'
+
+  SchedulerRole:
+    Type: AWS::IAM::Role
+    Condition: Api
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: scheduler.amazonaws.com }
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals: { aws:SourceAccount: !Ref AWS::AccountId }
+      Policies:
+        - PolicyName: invoke-api
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: lambda:InvokeFunction
+                Resource: !GetAtt ApiFunction.Arn
+
+  WatcherSchedule:
+    Type: AWS::Scheduler::Schedule
+    Condition: Api
+    Properties:
+      Description: The watcher scans every table and service for changes nobody announced
+      ScheduleExpression: rate(15 minutes)
+      FlexibleTimeWindow: { Mode: 'OFF' }
+      Target:
+        Arn: !GetAtt ApiFunction.Arn
+        RoleArn: !GetAtt SchedulerRole.Arn
+        Input: '{"task": "scan"}'
+        RetryPolicy: { MaximumRetryAttempts: 0 }
+
+  ApiErrorAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Condition: Api
+    Properties:
+      AlarmDescription: The Ticket Radar API Lambda failed 3 or more times in 15 minutes
+      Namespace: AWS/Lambda
+      MetricName: Errors
+      Dimensions:
+        - Name: FunctionName
+          Value: !Ref ApiFunction
+      Statistic: Sum
+      Period: 900
+      EvaluationPeriods: 1
+      Threshold: 3
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: !If [HasEmail, [!Ref AlarmTopic], !Ref 'AWS::NoValue']
+
+  MonthlyBudget:
+    Type: AWS::Budgets::Budget
+    Condition: HasEmail
+    Properties:
+      Budget:
+        BudgetName: !Sub '${AWS::StackName}-monthly'
+        BudgetType: COST
+        TimeUnit: MONTHLY
+        BudgetLimit: { Amount: 10, Unit: USD }
+      NotificationsWithSubscribers:
+        - Notification: { NotificationType: ACTUAL, ComparisonOperator: GREATER_THAN, Threshold: 50, ThresholdType: PERCENTAGE }
+          Subscribers: [{ SubscriptionType: EMAIL, Address: !Ref AlertEmail }]
+        - Notification: { NotificationType: ACTUAL, ComparisonOperator: GREATER_THAN, Threshold: 100, ThresholdType: PERCENTAGE }
+          Subscribers: [{ SubscriptionType: EMAIL, Address: !Ref AlertEmail }]
+
 Outputs:
   AwsRegion:
     Description: GitHub variable AWS_REGION
@@ -175,3 +396,7 @@ Outputs:
   DeployRoleArn:
     Description: GitHub variable AWS_ROLE_ARN
     Value: !GetAtt DeployRole.Arn
+  ApiFunctionName:
+    Condition: Api
+    Description: GitHub variable API_FUNCTION_NAME
+    Value: !Ref ApiFunction
