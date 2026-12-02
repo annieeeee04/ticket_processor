@@ -13,6 +13,7 @@ import {
 } from './api';
 import { applyUpstream, AREA_ORDER, AREA_SHORT, IDEAS, UPSTREAM_ACTIONS, type Idea, type RadarData, type Source, type Ticket } from './data';
 import { ActivityLog, LOG_PAGE, MAX_LOG_ENTRIES, NO_FILTER, timeWindow, type LogEntry, type LogFilter } from './ActivityLog';
+import { Modal } from './Modal';
 import { ResizeHandle, useSplit } from './ResizeHandle';
 import { DecisionCard, type Decision } from './DecisionCard';
 import { evaluateIdea, type Recommendation } from './evaluate';
@@ -111,6 +112,7 @@ function initialLog(sourceCount: number, origin: DataOrigin): LogEntry[] {
 export default function App({ initial, origin }: { initial: RadarData; origin: DataOrigin }) {
   const [tab, setTab] = useState<Tab>('console');
   const [ideaId, setIdeaId] = useState<string | null>(null);
+  const [ideaExpanded, setIdeaExpanded] = useState(false); // the idea popped out into its own window
   const [confirmed, setConfirmed] = useState<Record<string, boolean[]>>({});
   const [decisions, setDecisions] = useState<Record<string, Decision>>({});
   const [tickets, setTickets] = useState<Ticket[]>(initial.tickets);
@@ -397,6 +399,7 @@ export default function App({ initial, origin }: { initial: RadarData; origin: D
 
   function chooseIdea(id: string) {
     setIdeaId(id);
+    setIdeaExpanded(false);
     setSelected(null);
     setTab('console');
     if (decisions[id]) return;
@@ -604,26 +607,36 @@ export default function App({ initial, origin }: { initial: RadarData; origin: D
             hits={hits}
             selectedId={selected}
             onSelect={select}
+            focus={
+              idea
+                ? { project: idea.tickets[0]?.project ?? idea.title, title: idea.title, draft: decision !== 'go' }
+                : null
+            }
+            onClearFocus={() => {
+              setIdeaId(null);
+              setIdeaExpanded(false);
+            }}
           />
           <div className="legend">
+            <span className="legend-group">Ticket priority:</span>
             {(['major', 'medium', 'low'] as const).map((p) => (
               <span key={p}>
                 <i style={{ background: PRIORITY_COLOR[p] }} /> {p}
               </span>
             ))}
             <span>
-              <i className="legend-draft" /> draft
+              <i className="legend-draft" /> draft (not approved)
             </span>
             <span>
-              <i className="legend-source" /> table / service
+              <i className="legend-source" /> table or service
             </span>
             <span>
-              <i className="legend-alert" /> changed / reads it
+              <i className="legend-alert" /> changed table and its readers
             </span>
             <span>
-              <i className="legend-warn" /> comes after it
+              <i className="legend-warn" /> may be affected next
             </span>
-            <span>→ must finish first</span>
+            <span>→ points to the ticket that waits</span>
           </div>
         </section>
 
@@ -649,12 +662,20 @@ export default function App({ initial, origin }: { initial: RadarData; origin: D
 
           {tab === 'console' && (
             <div>
-              <p className="muted">Pick an idea to send to the console. It is scored against past projects and drafted into tickets from Idea to Prod.</p>
+              <p className="muted">
+                Ideas waiting for a decision. Pick one to see its predicted revenue, how long it would take and its risks below, then decide.
+                Its tickets light up on the map. ⤢ opens it in a larger window.
+              </p>
               <div className="ideas">
                 {ideaList.map((i) => (
                   <button key={i.id} className={`idea ${ideaId === i.id ? 'active' : ''}`} onClick={() => chooseIdea(i.id)}>
-                    <strong>{i.title}</strong>
-                    <span>{decisions[i.id] ? `Decided: ${DECISION_WORD[decisions[i.id]]}` : 'No decision yet'}</span>
+                    <span className="idea-text">
+                      <strong>{i.title}</strong>
+                      <span>{decisions[i.id] ? `Decided: ${DECISION_WORD[decisions[i.id]]}` : 'No decision yet'}</span>
+                    </span>
+                    <span className="idea-open" aria-hidden>
+                      View ›
+                    </span>
                   </button>
                 ))}
               </div>
@@ -665,6 +686,7 @@ export default function App({ initial, origin }: { initial: RadarData; origin: D
               )}
               {idea && (
                 <DecisionCard
+                  onExpand={() => setIdeaExpanded(true)}
                   idea={idea}
                   history={initial.history}
                   sources={sources}
@@ -676,6 +698,22 @@ export default function App({ initial, origin }: { initial: RadarData; origin: D
                   effortModel={effortModel}
                   claude={serverMode && !serverReadOnly && claudeBudget ? { budget: claudeBudget, onDraft: draftWithClaude } : undefined}
                 />
+              )}
+              {idea && ideaExpanded && (
+                <Modal title={idea.title} onClose={() => setIdeaExpanded(false)}>
+                  <DecisionCard
+                  idea={idea}
+                  history={initial.history}
+                  sources={sources}
+                  confirmed={confirmed[idea.id] ?? []}
+                  decision={decision}
+                  onToggleAssumption={toggleAssumption}
+                  onDecide={decide}
+                  effort={serverMode ? efforts[idea.id] : undefined}
+                  effortModel={effortModel}
+                  claude={serverMode && !serverReadOnly && claudeBudget ? { budget: claudeBudget, onDraft: draftWithClaude } : undefined}
+                />
+                </Modal>
               )}
             </div>
           )}

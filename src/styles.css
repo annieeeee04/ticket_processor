@@ -283,3 +283,79 @@ button.link:hover { text-decoration: underline; }
 .ticket-filters .filters { margin: 0; }
 .ticket-filters .log-summary { margin: 2px 0 0; }
 .chip-label { min-width: 52px; }
+/* ── Clarity pass: idea window, revenue highlight, explanations, map guide ── */
+
+.modal-backdrop { position: fixed; inset: 0; z-index: 50; background: rgba(0, 0, 0, 0.55); display: flex; align-items: flex-start; justify-content: center; padding: 40px 16px; overflow-y: auto; }
+.modal { position: relative; width: min(720px, 100%); }
+.modal .card { box-shadow: 0 20px 60px rgba(0, 0, 0, 0.5); }
+.modal-close { position: absolute; top: 12px; right: 12px; z-index: 1; padding: 4px 10px; }
+.modal .decision-head { padding-right: 44px; }
+
+.decision-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
+.decision-head p { margin-top: 4px; }
+
+.hero { border: 1px solid var(--accent); background: rgba(139, 108, 239, 0.1); border-radius: 12px; padding: 16px 18px; }
+.hero-ok { border-color: var(--good); background: rgba(76, 175, 122, 0.1); }
+.hero-low { border-color: #f87171; background: rgba(229, 72, 77, 0.08); }
+.hero-label { font-size: 13px; color: var(--muted); display: flex; align-items: center; gap: 6px; }
+.hero-value { font-size: 34px; font-weight: 800; margin: 4px 0 6px; letter-spacing: -0.5px; }
+.hero-note { font-size: 13px; color: var(--text); opacity: 0.85; }
+
+.tiles-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.tile-label { display: flex; align-items: center; gap: 6px; }
+
+.reason { padding: 10px 12px; border-radius: 8px; background: #262626; border-left: 3px solid var(--line); }
+.reason-go { border-left-color: var(--good); }
+.reason-validate { border-left-color: var(--warn); }
+.reason-pass, .reason-insufficient { border-left-color: #f87171; }
+.section h3 { display: flex; align-items: center; gap: 6px; }
+h3.more { margin-top: 8px; padding-top: 12px; border-top: 1px solid var(--line); }
+.fineprint.center { text-align: center; margin-top: -4px; }
+
+/* ⓘ with a plain-language explanation on hover, focus or tap */
+.info { position: relative; display: inline-grid; place-items: center; width: 15px; height: 15px; border-radius: 50%; border: 1px solid var(--muted); color: var(--muted); font-size: 10px; font-style: italic; font-weight: 700; font-family: Georgia, serif; cursor: help; text-transform: none; letter-spacing: 0; flex: none; }
+.info:hover, .info:focus { color: var(--text); border-color: var(--text); outline: none; }
+.info:hover::after, .info:focus::after {
+  content: attr(data-tip); position: absolute; left: 50%; top: calc(100% + 8px); transform: translateX(-50%); z-index: 60;
+  width: 260px; padding: 10px 12px; border-radius: 8px; background: #111; border: 1px solid var(--line); color: var(--text);
+  font: 400 12.5px/1.45 Inter, system-ui, sans-serif; text-align: left; white-space: normal; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
+}
+
+.idea { flex-direction: row; align-items: center; justify-content: space-between; gap: 12px; }
+.idea-text { display: flex; flex-direction: column; gap: 2px; }
+.idea-text strong { color: var(--text); }
+.idea-open { color: var(--accent); font-size: 13px; white-space: nowrap; }
+
+.legend-group { color: var(--text); }
+
+.graph-controls button { white-space: nowrap; }
+.focus-banner { position: absolute; left: 8px; right: 8px; bottom: 8px; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 12px; border-radius: 8px; background: rgba(38, 38, 38, 0.92); border: 1px solid var(--accent); font-size: 13px; }
+.focus-banner button { padding: 4px 10px; font-size: 12.5px; white-space: nowrap; }
+
+.guide { position: absolute; top: 40px; left: 8px; width: min(380px, calc(100% - 16px)); max-height: calc(100% - 56px); overflow-y: auto; z-index: 5; padding: 14px 16px; border-radius: 10px; background: rgba(30, 30, 30, 0.97); border: 1px solid var(--line); box-shadow: 0 12px 36px rgba(0, 0, 0, 0.5); font-size: 13px; line-height: 1.5; }
+.guide-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; }
+.guide-head button { padding: 2px 8px; }
+.guide ul { margin: 8px 0; padding-left: 18px; display: grid; gap: 7px; }
+.guide .key, .guide .swatch { display: inline-block; width: 11px; height: 11px; border-radius: 50%; vertical-align: -1px; }
+.guide .key-console { background: var(--accent); }
+.guide .key-ticket { background: #5aa9e6; }
+.guide .key-draft { border: 2px dashed var(--muted); }
+.guide .key-source { background: #6f6f78; }
+.guide .key-alert { border: 2px solid var(--alert); }
+.guide .key-warn { border: 2px dashed #e9b949; }
+.decision-actions { display: flex; align-items: center; gap: 8px; flex: none; }
+.expand { padding: 2px 9px; font-size: 16px; line-height: 1.4; }
+.side .card.decision { margin-top: 4px; }
+.pitch { margin-top: -6px; }
+
+/* Wide screens: the page is exactly one window tall. The map fills the full height on the left and
+   the side panel scrolls on its own, so a long panel never leaves empty space under the map. */
+@media (min-width: 981px) {
+  .app { height: 100vh; min-height: 0; }
+  main { min-height: 0; grid-template-rows: minmax(0, 1fr); }
+  .side { min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding-top: 0; }
+  .side .tabs { position: sticky; top: 0; z-index: 2; background: var(--panel); padding-top: 16px; }
+  .radar-panel { min-height: 0; overflow: hidden; }
+  .graph-wrap { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+  .graph { flex: 1; min-height: 0; height: 100%; max-height: none; }
+}
