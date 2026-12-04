@@ -17,13 +17,18 @@ change another team makes to a table or service your tickets depend on.
 2. **Concrete tickets.** Every project follows the same frame: an **Idea** ticket, the build work
    (**DB**, **Data platform**, **Data pipeline**, **BE**, **FE**), then **STG → QA → Prod**. Each ticket
    says exactly what to build, which table columns it reads and which tickets must finish first.
-   The Tickets tab lists them, searchable and filterable by priority, type and status. With the
+   Every ticket has a key with its team's letters and a five-digit number: **PM** product, **DB**,
+   **DPLAT**, **DATA**, **BE**, **FE**, **OPS** (staging and release) and **QA**, e.g. `BE-10003`. The
+   server hands out the numbers, one sequence per team, never reused. The Tickets tab lists them, searchable and filterable by priority, type and status. With the
    backend and a Claude key, **Claude drafts the build tickets** for a new idea; every draft is checked
    against the table catalog before it is saved.
-3. **Dependency radar.** An Obsidian-style map of every ticket and the tables it reads. **How to read
-   this map** (it opens on the first visit) explains it: the console in the middle, one slice per
-   project, dot colour for priority, arrows pointing to the ticket that waits, tables and services on
-   the outer ring. Picking an idea focuses the map on its tickets and fades everything else.
+3. **Dependency radar.** An Obsidian-style map of the tickets and the tables they read. Each team has
+   its own slice, in the order work flows; each project is a ring, so its tickets go round from team to
+   team and the arrows stay connected across the boundaries. Tables and services sit on the outer ring.
+   It shows open work by default, at most the newest 150 tickets; **search** a key or words, switch to
+   all tickets, or pick one team to find the rest. Clicking a ticket, on the map or in the Tickets tab,
+   shows its **whole chain**: every ticket before and after it, even ones the filter hides. Picking an
+   idea focuses its tickets. **How to read this map** (it opens on the first visit) explains the rest.
 4. **Alerts when another team changes something you read.** “Upstream” isn't a role: whoever owns a
    table or service is upstream of every ticket that reads it, and any team can be either. In a real
    company teams change what they own as part of normal work and the watcher notices on its own.
@@ -148,7 +153,7 @@ and the cost reasoning are in [docs/BACKEND.md](docs/BACKEND.md).
 | `src/api.ts` | The API client; falls back to the bundled sample when the API is unreachable |
 | `seed/` | The fictional data and the shared test cases both the browser and the server must pass |
 | `backend/app/` | FastAPI app: watcher, alerts, Slack, ideas, Claude drafting, effort model, activity log |
-| `backend/migrations/` | Alembic migrations (0001–0007) |
+| `backend/migrations/` | Alembic migrations (0001–0008) |
 | `backend/index.py` | The Lambda entry point: API requests, the scan schedule, migrations |
 | `backend/scripts/` | `dev.py` (local backend), `build_lambda.py` (release package) |
 | `infra/cloudformation.yml` | AWS: S3, CloudFront, the deploy role, the Lambda, API Gateway, schedule, alarms, budget |

@@ -11,7 +11,7 @@ import {
   type ServerModel,
   type ServerUpstreamAction,
 } from './api';
-import { applyUpstream, AREA_ORDER, AREA_SHORT, IDEAS, UPSTREAM_ACTIONS, type Idea, type RadarData, type Source, type Ticket } from './data';
+import { applyUpstream, AREA_ORDER, AREA_SHORT, chainOf, IDEAS, UPSTREAM_ACTIONS, type Idea, type RadarData, type Source, type Ticket } from './data';
 import { ActivityLog, LOG_PAGE, MAX_LOG_ENTRIES, NO_FILTER, timeWindow, type LogEntry, type LogFilter } from './ActivityLog';
 import { Modal } from './Modal';
 import { ResizeHandle, useSplit } from './ResizeHandle';
@@ -183,6 +183,18 @@ export default function App({ initial, origin }: { initial: RadarData; origin: D
           : `: no open ticket reads it, so nothing else is affected.`,
       };
     }
+    // A picked ticket: its whole chain, every ticket before and after it, and what they read.
+    const picked = selected ? shownTickets.find((t) => t.id === selected) : undefined;
+    if (picked) {
+      const chain = chainOf(picked.id, shownTickets);
+      const ids = new Set<string>(['console', ...chain]);
+      for (const t of shownTickets) if (chain.has(t.id)) for (const u of t.uses) ids.add(u.source);
+      return {
+        ids,
+        title: `${picked.id} ${picked.short}`,
+        note: `: its chain of ${chain.size} ticket${chain.size === 1 ? '' : 's'}, every one that comes before and after it, and the tables they read.`,
+      };
+    }
     if (!idea) return null;
     const project = idea.tickets[0]?.project ?? idea.title;
     const ids = new Set<string>(['console']);
@@ -196,7 +208,7 @@ export default function App({ initial, origin }: { initial: RadarData; origin: D
       title: idea.title,
       note: decision !== 'go' ? ': its draft tickets (dashed) and the tables they read.' : ': its tickets and the tables they read.',
     };
-  }, [shownAlert, sources, idea, shownTickets, decision]);
+  }, [shownAlert, sources, selected, idea, shownTickets, decision]);
 
   function addLog(...entries: Omit<LogEntry, 'id' | 'time' | 'at'>[]) {
     const time = now();
@@ -588,6 +600,7 @@ export default function App({ initial, origin }: { initial: RadarData; origin: D
 
   function select(id: string) {
     setSelected(id);
+    setShownAlertId(null); // the map follows the picked ticket's chain now
     setTab(id === 'console' ? 'console' : 'details');
   }
 
@@ -644,7 +657,8 @@ export default function App({ initial, origin }: { initial: RadarData; origin: D
             onSelect={select}
             focus={radarFocus}
             onClearFocus={() => {
-              if (shownAlert) return setShownAlertId(null); // back to the idea, if one is picked
+              if (shownAlert) return setShownAlertId(null); // back to the ticket or idea, if one is picked
+              if (selected && selected !== 'console') return setSelected(null);
               setIdeaId(null);
               setIdeaExpanded(false);
             }}

@@ -21,7 +21,7 @@
     ],
     "tickets": [
       {
-        "id": "UA-0",
+        "id": "PM-10003",
         "project": "Usage alerts",
         "area": "Idea",
         "short": "Idea approved",
@@ -32,7 +32,7 @@
         "suggestion": "Use the decision card as the record."
       },
       {
-        "id": "UA-1",
+        "id": "DB-10001",
         "project": "Usage alerts",
         "area": "Database",
         "short": "Plan limits table",
@@ -47,13 +47,13 @@
           }
         ],
         "after": [
-          "UA-0"
+          "PM-10003"
         ],
         "acceptance": "Every plan has a limit for every billed metric.",
         "suggestion": "Add a migration with plan_limits; seed from the current pricing page."
       },
       {
-        "id": "UA-2",
+        "id": "DPLAT-10001",
         "project": "Usage alerts",
         "area": "Data platform",
         "short": "Databricks access",
@@ -71,13 +71,13 @@
           }
         ],
         "after": [
-          "UA-0"
+          "PM-10003"
         ],
         "acceptance": "Service account can read usage_events in Databricks.",
         "suggestion": "Request access from the Data Platform team; MongoDB is being retired."
       },
       {
-        "id": "UA-3",
+        "id": "DATA-10002",
         "project": "Usage alerts",
         "area": "Data pipeline",
         "short": "Daily usage job",
@@ -95,13 +95,13 @@
           }
         ],
         "after": [
-          "UA-2"
+          "DPLAT-10001"
         ],
         "acceptance": "Daily totals match raw events within 0.1% for 7 days.",
         "suggestion": "Build it on the Databricks copy of usage_events."
       },
       {
-        "id": "UA-4",
+        "id": "BE-10003",
         "project": "Usage alerts",
         "area": "Backend",
         "short": "Limit check service",
@@ -109,14 +109,14 @@
         "priority": "major",
         "uses": [],
         "after": [
-          "UA-1",
-          "UA-3"
+          "DB-10001",
+          "DATA-10002"
         ],
         "acceptance": "Fires once per account and metric per billing period.",
         "suggestion": "Store fired alerts in usage_alerts to avoid duplicates."
       },
       {
-        "id": "UA-5",
+        "id": "BE-10004",
         "project": "Usage alerts",
         "area": "Backend",
         "short": "Alert settings API",
@@ -132,13 +132,13 @@
           }
         ],
         "after": [
-          "UA-0"
+          "PM-10003"
         ],
         "acceptance": "Only account admins can change settings; changes are audited.",
         "suggestion": "Default recipients to admin_email; reuse the settings permission check."
       },
       {
-        "id": "UA-6",
+        "id": "BE-10005",
         "project": "Usage alerts",
         "area": "Backend",
         "short": "Send alert emails",
@@ -153,14 +153,14 @@
           }
         ],
         "after": [
-          "UA-4",
-          "UA-5"
+          "BE-10003",
+          "BE-10004"
         ],
         "acceptance": "Email arrives within 15 minutes of the check.",
         "suggestion": "Reuse the low-balance alert email template."
       },
       {
-        "id": "UA-7",
+        "id": "FE-10003",
         "project": "Usage alerts",
         "area": "Frontend",
         "short": "Alert settings page",
@@ -168,13 +168,13 @@
         "priority": "low",
         "uses": [],
         "after": [
-          "UA-5"
+          "BE-10004"
         ],
         "acceptance": "Works with keyboard only; shows saved state.",
         "suggestion": "Add a section to the existing notifications settings page."
       },
       {
-        "id": "UA-8",
+        "id": "OPS-10005",
         "project": "Usage alerts",
         "area": "STG",
         "short": "Deploy to staging",
@@ -189,14 +189,14 @@
           }
         ],
         "after": [
-          "UA-6",
-          "UA-7"
+          "BE-10005",
+          "FE-10003"
         ],
         "acceptance": "Smoke tests pass on staging.",
         "suggestion": "Deploy behind a feature flag that is off by default."
       },
       {
-        "id": "UA-9",
+        "id": "QA-10003",
         "project": "Usage alerts",
         "area": "QA",
         "short": "QA sign-off",
@@ -204,13 +204,13 @@
         "priority": "medium",
         "uses": [],
         "after": [
-          "UA-8"
+          "OPS-10005"
         ],
         "acceptance": "No open major bugs; QA sign-off recorded.",
         "suggestion": "Write the test plan from each ticket’s acceptance criteria."
       },
       {
-        "id": "UA-10",
+        "id": "OPS-10006",
         "project": "Usage alerts",
         "area": "Prod",
         "short": "Release to prod",
@@ -218,7 +218,7 @@
         "priority": "major",
         "uses": [],
         "after": [
-          "UA-9"
+          "QA-10003"
         ],
         "acceptance": "No error-rate increase in the 24 hours after release.",
         "suggestion": "Roll out to 10% of accounts first."
@@ -242,7 +242,7 @@
     ],
     "tickets": [
       {
-        "id": "IT-0",
+        "id": "PM-10004",
         "project": "Invoice themes",
         "area": "Idea",
         "short": "Idea approved",
@@ -253,7 +253,7 @@
         "suggestion": "Use the decision card as the record."
       },
       {
-        "id": "IT-1",
+        "id": "DB-10002",
         "project": "Invoice themes",
         "area": "Database",
         "short": "Theme columns",
@@ -268,13 +268,13 @@
           }
         ],
         "after": [
-          "IT-0"
+          "PM-10004"
         ],
         "acceptance": "Migration runs with no downtime.",
         "suggestion": "Nullable columns; no backfill needed."
       },
       {
-        "id": "IT-2",
+        "id": "BE-10006",
         "project": "Invoice themes",
         "area": "Backend",
         "short": "Themed PDF render",
@@ -296,13 +296,13 @@
           }
         ],
         "after": [
-          "IT-1"
+          "DB-10002"
         ],
         "acceptance": "Rendered PDF matches the preview.",
         "suggestion": "Pass theme tokens into the existing invoice template."
       },
       {
-        "id": "IT-3",
+        "id": "FE-10004",
         "project": "Invoice themes",
         "area": "Frontend",
         "short": "Theme picker",
@@ -310,13 +310,13 @@
         "priority": "low",
         "uses": [],
         "after": [
-          "IT-1"
+          "DB-10002"
         ],
         "acceptance": "Rejects colors with too little contrast.",
         "suggestion": "Render the preview client-side with the same template."
       },
       {
-        "id": "IT-4",
+        "id": "OPS-10007",
         "project": "Invoice themes",
         "area": "STG",
         "short": "Deploy to staging",
@@ -331,14 +331,14 @@
           }
         ],
         "after": [
-          "IT-2",
-          "IT-3"
+          "BE-10006",
+          "FE-10004"
         ],
         "acceptance": "Smoke tests pass on staging.",
         "suggestion": "Deploy behind a feature flag that is off by default."
       },
       {
-        "id": "IT-5",
+        "id": "QA-10004",
         "project": "Invoice themes",
         "area": "QA",
         "short": "QA sign-off",
@@ -346,13 +346,13 @@
         "priority": "medium",
         "uses": [],
         "after": [
-          "IT-4"
+          "OPS-10007"
         ],
         "acceptance": "No open major bugs; QA sign-off recorded.",
         "suggestion": "Write the test plan from each ticket’s acceptance criteria."
       },
       {
-        "id": "IT-6",
+        "id": "OPS-10008",
         "project": "Invoice themes",
         "area": "Prod",
         "short": "Release to prod",
@@ -360,7 +360,7 @@
         "priority": "major",
         "uses": [],
         "after": [
-          "IT-5"
+          "QA-10004"
         ],
         "acceptance": "No error-rate increase in the 24 hours after release.",
         "suggestion": "Roll out to 10% of accounts first."

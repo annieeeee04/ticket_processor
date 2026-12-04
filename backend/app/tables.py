@@ -90,7 +90,7 @@ projects = Table(
 tickets = Table(
     "tickets",
     metadata,
-    Column("id", Text, primary_key=True),  # Jira-style key, e.g. RR-2
+    Column("id", Text, primary_key=True),  # Jira-style key, e.g. BE-10001
     Column("project_id", Integer, ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True),
     Column("area", Text, nullable=False),
     Column("short", Text, nullable=False),

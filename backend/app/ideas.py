@@ -20,6 +20,7 @@ from app.tables import (
     ticket_reads,
     tickets,
 )
+from app.ticket_keys import key_maker
 
 IDEAS_FILE = SEED_DIR / "ideas.json"
 REC_WORD = {
@@ -149,19 +150,6 @@ def _slug(title: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-")[:40] or "idea"
 
 
-def _ticket_prefix(conn: Connection, title: str) -> str:
-    """Two capital letters from the title (e.g. 'Slack digest' -> SD), unique among ticket ids."""
-    words = re.findall(r"[A-Za-z0-9]+", title)
-    base = ("".join(w[0] for w in words[:2]) or "ID").upper().ljust(2, "X")
-    taken = {r[0].split("-")[0] for r in conn.execute(select(tickets.c.id))}
-    for d in conn.execute(select(ideas.c.drafts)):
-        taken |= {t["id"].split("-")[0] for t in d[0]}
-    prefix, n = base, 2
-    while prefix in taken:
-        prefix, n = f"{base}{n}", n + 1
-    return prefix
-
-
 def create_idea(conn: Connection, title: str, pitch: str, tags: list[str], by: str = "radar") -> IdeaOut:
     """A new idea from the console. Its ticket plan starts with just the Idea ticket; drafting
     the build tickets is milestone 4 (Claude)."""
@@ -172,9 +160,8 @@ def create_idea(conn: Connection, title: str, pitch: str, tags: list[str], by: s
     base, idea_id, n = _slug(title), _slug(title), 2
     while conn.execute(select(ideas.c.id).where(ideas.c.id == idea_id)).first():
         idea_id, n = f"{base}-{n}", n + 1
-    prefix = _ticket_prefix(conn, title)
     idea_ticket = {
-        "id": f"{prefix}-0",
+        "id": key_maker(conn)("Idea"),
         "project": title,
         "area": "Idea",
         "short": "Idea approved",

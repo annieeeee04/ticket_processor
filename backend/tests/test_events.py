@@ -37,7 +37,7 @@ def logged(engine: Engine, client: TestClient) -> Iterator[TestClient]:
                 {"at": T0 + timedelta(hours=10, minutes=1), "actor": "upstream", "kind": "upstream.changed",
                  "text": "Dropped column feature from usage_events."},
                 {"at": T0 + timedelta(hours=10, minutes=2), "actor": "you", "via": "slack", "kind": "alert.approved",
-                 "text": "Approved the fix for UA-3 (usage_events)."},
+                 "text": "Approved the fix for DATA-10002 (usage_events)."},
                 {"at": T0 + timedelta(hours=50), "actor": "agent", "kind": "idea.evaluated",
                  "text": "Compared “Slack digest” with 10 past projects. 100% sure_thing."},
             ],
@@ -93,7 +93,9 @@ def test_time_range_and_actor(logged: TestClient):
         logged, since=(T0 + timedelta(hours=10)).isoformat(), until=(T0 + timedelta(hours=11)).isoformat()
     )
     assert [e["kind"] for e in window] == ["alert.approved", "upstream.changed", "watcher.scan"]
-    assert [e["text"] for e in get(logged, actor="you")] == ["Approved the fix for UA-3 (usage_events)."]
+    assert [e["text"] for e in get(logged, actor="you")] == [
+        "Approved the fix for DATA-10002 (usage_events)."
+    ]
     combined = get(logged, q="scan", since=(T0 + timedelta(hours=100)).isoformat(), limit=200)
     assert len(combined) == 20 and all(e["kind"] == "watcher.scan" for e in combined)
 

@@ -126,13 +126,22 @@ def test_drafting_saves_the_plan_inside_the_workflow_frame(demo: TestClient, eng
     drafted = res.json()
 
     tickets = drafted["tickets"]
-    assert [t["id"] for t in tickets] == ["SD-0", "SD-1", "SD-2", "SD-3", "SD-4", "SD-5", "SD-6"]
+    # Each ticket gets its team's next key after the demo data's highest (e.g. BE-10006).
+    assert [t["id"] for t in tickets] == [
+        "PM-10005",
+        "DB-10003",
+        "BE-10007",
+        "FE-10005",
+        "OPS-10009",
+        "QA-10005",
+        "OPS-10010",
+    ]
     assert [t["area"] for t in tickets] == ["Idea", "Database", "Backend", "Frontend", "STG", "QA", "Prod"]
     after = {t["id"]: t.get("after") for t in tickets}
-    assert after["SD-1"] == ["SD-0"]  # no prerequisites -> right after the Idea
-    assert after["SD-2"] == ["SD-1"] and after["SD-3"] == ["SD-2"]
-    assert after["SD-4"] == ["SD-3"]  # STG after the only leaf
-    assert after["SD-5"] == ["SD-4"] and after["SD-6"] == ["SD-5"]
+    assert after["DB-10003"] == ["PM-10005"]  # no prerequisites -> right after the Idea
+    assert after["BE-10007"] == ["DB-10003"] and after["FE-10005"] == ["BE-10007"]
+    assert after["OPS-10009"] == ["FE-10005"]  # STG after the only leaf
+    assert after["QA-10005"] == ["OPS-10009"] and after["OPS-10010"] == ["QA-10005"]
     assert tickets[2]["uses"] == [
         {"source": "notify_svc", "columns": ["POST /send"]},
         {"source": "accounts", "columns": ["admin_email"]},
@@ -166,7 +175,7 @@ def test_two_bad_plans_save_nothing_but_still_count_the_cost(demo: TestClient, e
     res = demo.post(f"/api/ideas/{idea['id']}/draft")
     assert res.status_code == 422 and "plan_name" not in res.json()["detail"]  # 2nd problem: not JSON
     stored = next(i for i in demo.get("/api/ideas").json() if i["id"] == idea["id"])
-    assert [t["id"] for t in stored["tickets"]] == ["SD-0"] and "draftedModel" not in stored
+    assert [t["id"] for t in stored["tickets"]] == ["PM-10005"] and "draftedModel" not in stored
     assert len(usage_rows(engine)) == 2  # committed even though the request failed
     assert demo.get("/api/events").json()[0]["kind"] == "draft.rejected"
 
@@ -219,10 +228,10 @@ def test_drafted_tickets_publish_and_the_watcher_covers_them(demo: TestClient, m
     demo.post(f"/api/ideas/{idea['id']}/draft")
     assert (
         demo.post(f"/api/ideas/{idea['id']}/decision", json={"decision": "go"}).json()["published"][1]
-        == "SD-1"
+        == "DB-10003"
     )
     radar = {t["id"]: t for t in demo.get("/api/radar").json()["tickets"]}
-    assert radar["SD-1"]["status"] == "todo" and radar["SD-0"]["status"] == "done"
+    assert radar["DB-10003"]["status"] == "todo" and radar["PM-10005"]["status"] == "done"
 
 
 # ── Validation rules ────────────────────────────────────────────────────────────

@@ -81,13 +81,15 @@ def test_go_publishes_the_tickets_and_the_watcher_sees_them(demo: TestClient):
     assert body["published"] == [t["id"] for t in SEED_IDEAS[0]["tickets"]]
 
     radar = {t["id"]: t for t in demo.get("/api/radar").json()["tickets"]}
-    assert radar["UA-0"]["status"] == "done" and radar["UA-3"]["status"] == "todo"
-    assert radar["UA-3"]["after"] == ["UA-2"] and radar["UA-3"]["project"] == "Usage alerts"
+    assert radar["PM-10003"]["status"] == "done" and radar["DATA-10002"]["status"] == "todo"
+    assert (
+        radar["DATA-10002"]["after"] == ["DPLAT-10001"] and radar["DATA-10002"]["project"] == "Usage alerts"
+    )
 
     # Dropping usage_events.feature now breaks the published usage-alert tickets.
     demo.post("/api/sim/upstream/drop-feature")
     alert = demo.post("/api/watcher/scan").json()["alerts"][0]
-    assert alert["level"] == 3 and alert["direct"] == ["UA-2", "UA-3"]
+    assert alert["level"] == 3 and alert["direct"] == ["DPLAT-10001", "DATA-10002"]
 
     # Decided ideas are final.
     assert demo.post("/api/ideas/usage-alerts/decision", json={"decision": "pass"}).status_code == 409
@@ -119,7 +121,7 @@ def test_submitting_a_new_idea(demo: TestClient):
     idea = res.json()
     assert idea["id"] == "slack-digest-for-alerts" and idea["origin"] == "radar"
     assert idea["tags"] == ["notifications", "slack"]
-    assert [t["id"] for t in idea["tickets"]] == ["SD-0"] and idea["tickets"][0]["area"] == "Idea"
+    assert [t["id"] for t in idea["tickets"]] == ["PM-10005"] and idea["tickets"][0]["area"] == "Idea"
     # Its tags overlap two shipped projects by 0.25, the similarity threshold.
     ev = demo.post(f"/api/ideas/{idea['id']}/evaluate").json()
     assert [s["project"] for s in ev["similar"]] == ["H-01", "H-04"]
@@ -133,7 +135,9 @@ def test_submitting_a_new_idea(demo: TestClient):
     again = demo.post(
         "/api/ideas", json={"title": "Slack digest for alerts", "pitch": "Again.", "tags": ["x"]}
     ).json()
-    assert again["id"] == "slack-digest-for-alerts-2" and again["tickets"][0]["id"] == "SD2-0"
+    assert (
+        again["id"] == "slack-digest-for-alerts-2" and again["tickets"][0]["id"] == "PM-10007"
+    )  # never reused
     assert (
         demo.post("/api/ideas", json={"title": "No tags", "pitch": "Hmm.", "tags": [" "]}).status_code == 422
     )
@@ -166,3 +170,12 @@ def test_idea_writes_are_off_unless_enabled(client: TestClient, monkeypatch):
     assert client.put("/api/ideas/usage-alerts/assumptions/0", json={"confirmed": True}).status_code == 403
     assert client.post("/api/ideas/usage-alerts/decision", json={"decision": "go"}).status_code == 403
     assert client.get("/api/ideas").status_code == 200 and client.get("/api/events").status_code == 200
+
+
+def test_keys_follow_each_teams_highest_number_and_skip_other_formats():
+    from app.ticket_keys import highest
+
+    assert highest(["BE-10003", "BE-10012", "FE-10001", "P-042-3", "NOPE-1", "be-99999"]) == {
+        "BE": 10012,
+        "FE": 10001,
+    }
