@@ -10,12 +10,14 @@ import {
   type SimulationLinkDatum,
   type SimulationNodeDatum,
 } from 'd3-force';
-import { AREA_SHORT, type Area, type Priority, type Source, type Ticket } from './data';
+import { TEAMS, chainOf, keyNumber, teamOf, type Priority, type Source, type TeamKey, type Ticket } from './data';
 
 // An Obsidian-style graph view laid out like a radar.
-// Each project gets a slice of the circle. Work goes out from the console:
-// the Idea sits near the center, Database / Data work sits out near the tables it reads,
-// Backend and Frontend come back in, and STG → QA → Prod return to the console.
+// Each team owns a slice of the circle, in the order work flows (Product → Database → Data
+// Platform → Data Pipeline → Backend → Frontend → DevOps → QA), and each project is one ring,
+// so a project's tickets go round its ring from team to team and the arrows stay connected
+// across the team boundaries. Tables and services sit on the outer ring near their readers.
+// With thousands of tickets the map shows a filtered, capped set; search finds the rest.
 
 export type Hit = 'direct' | 'downstream';
 
@@ -67,11 +69,14 @@ function Guide({ onClose }: { onClose: () => void }) {
           <span className="key key-console" /> <b>Console</b> in the middle: every idea starts here and comes back here once released.
         </li>
         <li>
-          <span className="key key-ticket" /> Each <b>dot is a ticket</b>. Its tag is the kind of work: IDEA, FE frontend, BE backend, DB database, DPLAT data
-          platform, DATA data pipeline, STG staging, QA testing, PROD release.
+          <span className="key key-ticket" /> Each <b>dot is a ticket</b>, labelled with its key: the owning team’s letters and a number, e.g. BE-10003.
         </li>
         <li>
-          Each <b>slice of the circle is one project</b>; its name is on the outer edge.
+          Each <b>slice of the circle is one team</b> (name on the outer edge): PM product, DB database, DPLAT data platform, DATA data pipeline, BE
+          backend, FE frontend, OPS DevOps (staging and release), QA testing.
+        </li>
+        <li>
+          Each <b>ring is one project</b> (name at the top); its tickets go round the ring from team to team.
         </li>
         <li>
           <b>Dot colour is priority:</b> <span className="swatch" style={{ background: PRIORITY_COLOR.major }} /> major,{' '}
@@ -94,7 +99,10 @@ function Guide({ onClose }: { onClose: () => void }) {
           <span className="key key-logged" /> <b>Grey dashed ring</b>: a table changed, but no open ticket reads what changed. Logged only.
         </li>
       </ul>
-      <p className="muted">Hover a dot to see what it connects to; click it for details. Scroll to zoom, drag to move.</p>
+      <p className="muted">
+        Hover a dot to see what it connects to; click it to see its whole chain, every ticket before and after it. The map shows open work by default; search
+        a key or words, or pick a team, to find anything else. Scroll to zoom, drag to move.
+      </p>
     </div>
   );
 }
@@ -137,18 +145,22 @@ const SOURCE_FILL = '#6f6f78';
 const BG = '#1e1e1e';
 const SOURCE_R = 300;
 
-// Where each kind of work sits inside its project's slice: angle offset (fraction of the slice) and radius.
-const SLOT: Record<Area, { at: number; r: number }> = {
-  Idea: { at: -0.4, r: 80 },
-  Database: { at: -0.3, r: 225 },
-  'Data platform': { at: -0.17, r: 240 },
-  'Data pipeline': { at: -0.04, r: 240 },
-  Backend: { at: 0.06, r: 180 },
-  Frontend: { at: 0.2, r: 150 },
-  STG: { at: 0.28, r: 130 },
-  QA: { at: 0.35, r: 108 },
-  Prod: { at: 0.42, r: 86 },
-};
+const INNER_R = 70; // first project ring
+const OUTER_R = 255; // last project ring
+const TEAM_W = (Math.PI * 2) / TEAMS.length;
+const TEAM_INDEX = new Map<TeamKey, number>(TEAMS.map((t, i) => [t.key, i]));
+const teamStart = (i: number) => -Math.PI / 2 + i * TEAM_W;
+/** Most tickets the map draws at once; past this it shows the newest and says so. */
+export const MAP_LIMIT = 150;
+
+type View = 'open' | 'all';
+
+/** An SVG ring sector between two angles and radii. */
+function sector(a0: number, a1: number, r0: number, r1: number) {
+  const p = (r: number, a: number) => `${(r * Math.cos(a)).toFixed(1)} ${(r * Math.sin(a)).toFixed(1)}`;
+  const big = a1 - a0 > Math.PI ? 1 : 0;
+  return `M${p(r0, a0)} L${p(r1, a0)} A${r1} ${r1} 0 ${big} 1 ${p(r1, a1)} L${p(r0, a1)} A${r0} ${r0} 0 ${big} 0 ${p(r0, a0)}Z`;
+}
 
 const radius = (n: GNode) => (n.kind === 'console' ? 16 : n.kind === 'source' ? 6 + Math.sqrt(n.degree) * 2.5 : 5 + Math.sqrt(n.degree) * 2);
 const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
@@ -159,7 +171,7 @@ function circularMean(angles: number[]) {
   return Math.atan2(y, x);
 }
 
-export function Radar({ tickets, sources, changedSources, loggedSources, hits, selectedId, onSelect, focus, onClearFocus }: Props) {
+export function Radar({ tickets: allTickets, sources, changedSources, loggedSources, hits, selectedId, onSelect, focus, onClearFocus }: Props) {
   const [guide, setGuide] = useState(() => !seenGuide());
   function closeGuide() {
     setGuide(false);
@@ -179,9 +191,45 @@ export function Radar({ tickets, sources, changedSources, loggedSources, hits, s
   const [view, setView] = useState({ x: 0, y: 0, k: 1 });
   const [hovered, setHovered] = useState<string | null>(null);
 
-  const projects = useMemo(() => [...new Set(tickets.map((t) => t.project))], [tickets]);
-  const sliceAngle = (p: number) => -Math.PI / 2 + (p / Math.max(projects.length, 1)) * Math.PI * 2;
-  const sliceWidth = (Math.PI * 2) / Math.max(projects.length, 1);
+  // What the map draws: open work (or everything), optionally one team, at most MAP_LIMIT,
+  // newest first. A search shows the matches and their whole chains instead. Whatever is in
+  // focus (a picked ticket's chain, an alert, an idea) is always drawn, so a chain is never cut.
+  const [query, setQuery] = useState('');
+  const [show, setShow] = useState<View>('open');
+  const [team, setTeam] = useState<TeamKey | ''>('');
+  const q = query.trim().toLowerCase();
+  const matches = useMemo(
+    () =>
+      q
+        ? allTickets
+            .filter((t) => t.id.toLowerCase().includes(q) || t.title.toLowerCase().includes(q) || t.short.toLowerCase().includes(q))
+            .sort((a, b) => keyNumber(b.id) - keyNumber(a.id))
+        : [],
+    [allTickets, q],
+  );
+  const { tickets, total } = useMemo(() => {
+    let base: Ticket[];
+    if (q) {
+      const ids = new Set<string>();
+      for (const m of matches.slice(0, 20)) for (const id of chainOf(m.id, allTickets)) ids.add(id);
+      base = allTickets.filter((t) => ids.has(t.id));
+    } else {
+      base = allTickets.filter((t) => (show === 'all' || t.status !== 'done') && (!team || teamOf(t) === team));
+    }
+    const total = base.length;
+    const shown = new Set([...base].sort((a, b) => keyNumber(b.id) - keyNumber(a.id)).slice(0, MAP_LIMIT).map((t) => t.id));
+    for (const id of focus?.ids ?? []) shown.add(id);
+    if (selectedId) shown.add(selectedId);
+    return { tickets: allTickets.filter((t) => shown.has(t.id)), total };
+  }, [allTickets, q, matches, show, team, focus, selectedId]);
+
+  // One ring per project, in the order their newest ticket was created.
+  const projects = useMemo(() => {
+    const newest = new Map<string, number>();
+    for (const t of tickets) newest.set(t.project, Math.max(newest.get(t.project) ?? 0, keyNumber(t.id)));
+    return [...newest.keys()].sort((a, b) => newest.get(a)! - newest.get(b)!);
+  }, [tickets]);
+  const ringR = (p: number) => INNER_R + ((p + 0.5) * (OUTER_R - INNER_R)) / Math.max(projects.length, 1);
 
   // Only the graph's shape restarts the physics; status or priority changes just re-render.
   const structure = useMemo(() => {
@@ -209,27 +257,40 @@ export function Radar({ tickets, sources, changedSources, loggedSources, hits, s
       degree.set(l.t, (degree.get(l.t) ?? 0) + 1);
     }
 
-    // Home positions: each ticket in its project's slice at its area's slot.
+    // Home positions: each ticket in its team's slice, on its project's ring. Several tickets
+    // of one team in one project spread across the slice, in key order.
     const home = new Map<string, { x: number; y: number; a: number }>();
     projects.forEach((project, p) => {
-      const mine = tickets.filter((t) => t.project === project);
-      const byArea = new Map<Area, Ticket[]>();
-      for (const t of mine) byArea.set(t.area, [...(byArea.get(t.area) ?? []), t]);
-      for (const [area, list] of byArea) {
+      const byTeam = new Map<TeamKey, Ticket[]>();
+      for (const t of tickets) if (t.project === project) byTeam.set(teamOf(t), [...(byTeam.get(teamOf(t)) ?? []), t]);
+      for (const [key, list] of byTeam) {
+        list.sort((a, b) => keyNumber(a.id) - keyNumber(b.id));
+        const step = Math.min(0.7 / list.length, 0.22) * TEAM_W;
         list.forEach((t, i) => {
-          const spread = (i - (list.length - 1) / 2) * 0.1;
-          const a = sliceAngle(p) + (SLOT[area].at + spread) * sliceWidth;
-          const r = SLOT[area].r + (list.length > 1 ? (i % 2) * 18 : 0);
+          const a = teamStart(TEAM_INDEX.get(key)!) + TEAM_W / 2 + (i - (list.length - 1) / 2) * step;
+          const r = ringR(p);
           home.set(t.id, { x: r * Math.cos(a), y: r * Math.sin(a), a });
         });
       }
     });
-    // Sources sit on the outer ring, near the tickets that read them.
-    sources.forEach((s, j) => {
+    // Sources sit on the outer ring, near the tickets that read them, kept apart so their
+    // names don't overlap: sorted by the angle they want, then pushed to a minimum gap.
+    const wanted = sources.map((s, j) => {
       const readers = tickets.filter((t) => t.uses.some((u) => u.source === s.id)).map((t) => home.get(t.id)!.a);
-      const a = readers.length ? circularMean(readers) : -Math.PI / 2 + (j / sources.length) * Math.PI * 2;
-      home.set(s.id, { x: SOURCE_R * Math.cos(a), y: SOURCE_R * Math.sin(a), a });
+      return { id: s.id, a: readers.length ? circularMean(readers) : -Math.PI / 2 + (j / sources.length) * Math.PI * 2 };
     });
+    wanted.sort((x, y) => x.a - y.a);
+    const gap = Math.min(0.42, (Math.PI * 2) / Math.max(wanted.length, 1));
+    for (let pass = 0; pass < 20; pass++)
+      for (let i = 0; i < wanted.length; i++) {
+        const next = wanted[(i + 1) % wanted.length];
+        const d = (((next.a - wanted[i].a) % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2);
+        if (wanted.length > 1 && d < gap) {
+          wanted[i].a -= (gap - d) / 2;
+          next.a += (gap - d) / 2;
+        }
+      }
+    for (const w of wanted) home.set(w.id, { x: SOURCE_R * Math.cos(w.a), y: SOURCE_R * Math.sin(w.a), a: w.a });
 
     const nodes: GNode[] = structure.nodes.map((n) => {
       const h = home.get(n.id) ?? { x: 0, y: 0 };
@@ -348,6 +409,67 @@ export function Radar({ tickets, sources, changedSources, loggedSources, hits, s
 
   return (
     <div className="graph-wrap">
+      <div className="map-tools">
+        <div className="map-search">
+          <input
+            type="search"
+            value={query}
+            placeholder="Find a ticket: key or words"
+            aria-label="Find a ticket on the map by its key or words in its title"
+            onChange={(e) => setQuery(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && matches[0]) {
+                onSelect(matches[0].id);
+                setQuery('');
+              }
+              if (e.key === 'Escape') setQuery('');
+            }}
+          />
+          {q && (
+            <ul className="map-results" role="listbox">
+              {matches.length === 0 && <li className="muted">No ticket matches “{query.trim()}”.</li>}
+              {matches.slice(0, 8).map((t) => (
+                <li key={t.id}>
+                  <button
+                    role="option"
+                    aria-selected={false}
+                    onClick={() => {
+                      onSelect(t.id);
+                      setQuery('');
+                    }}
+                  >
+                    <b>{t.id}</b> {t.short} <span className="muted">· {t.project} · {t.status.replace('_', ' ')}</span>
+                  </button>
+                </li>
+              ))}
+              {matches.length > 8 && <li className="muted">{matches.length - 8} more: type more of the key.</li>}
+            </ul>
+          )}
+        </div>
+        <select value={show} onChange={(e) => setShow(e.target.value as View)} aria-label="Which tickets the map shows">
+          <option value="open">Open work</option>
+          <option value="all">All tickets</option>
+        </select>
+        <select value={team} onChange={(e) => setTeam(e.target.value as TeamKey | '')} aria-label="Show one team's tickets">
+          <option value="">All teams</option>
+          {TEAMS.map((t) => (
+            <option key={t.key} value={t.key}>
+              {t.key} · {t.name}
+            </option>
+          ))}
+        </select>
+        <span className="map-count muted">
+          {q
+            ? `${matches.length} match${matches.length === 1 ? '' : 'es'}, with their chains`
+            : total > MAP_LIMIT
+              ? `Newest ${MAP_LIMIT} of ${total}: search for others`
+              : `${total} ticket${total === 1 ? '' : 's'}`}
+        </span>
+        <span className="map-buttons">
+          <button onClick={() => setGuide(true)}>How to read this map</button>
+          <button onClick={() => setView({ x: 0, y: 0, k: 1 })}>Reset view</button>
+        </span>
+      </div>
       <svg
         ref={svgRef}
         className="graph"
@@ -373,20 +495,28 @@ export function Radar({ tickets, sources, changedSources, loggedSources, hits, s
         </defs>
         <g transform={`translate(${view.x} ${view.y}) scale(${view.k})`}>
           <circle cx={0} cy={0} r={SOURCE_R} className="ring" />
-          {projects.map((p, i) => {
-            const a = sliceAngle(i);
-            const edge = a - sliceWidth / 2;
+          {TEAMS.map((t, i) => {
+            const a0 = teamStart(i);
+            const mid = a0 + TEAM_W / 2;
+            const active = !team || team === t.key;
             return (
-              <g key={p}>
-                {projects.length > 1 && (
-                  <line x1={40 * Math.cos(edge)} y1={40 * Math.sin(edge)} x2={340 * Math.cos(edge)} y2={340 * Math.sin(edge)} className="slice" />
-                )}
-                <text x={345 * Math.cos(a)} y={345 * Math.sin(a) + 4} className="project-label">
-                  {p}
+              <g key={t.key}>
+                <path d={sector(a0, a0 + TEAM_W, 42, OUTER_R + 22)} className={`team-slice ${i % 2 ? 'odd' : ''} ${active ? '' : 'off'}`} />
+                <line x1={42 * Math.cos(a0)} y1={42 * Math.sin(a0)} x2={340 * Math.cos(a0)} y2={340 * Math.sin(a0)} className="slice" />
+                <text x={(OUTER_R + 10) * Math.cos(mid)} y={(OUTER_R + 10) * Math.sin(mid) + 4} className="project-label team-label" opacity={active ? 1 : 0.35}>
+                  {t.key} · {t.name}
                 </text>
               </g>
             );
           })}
+          {projects.map((p, i) => (
+            <g key={p}>
+              <circle cx={0} cy={0} r={ringR(i)} className="project-ring" />
+              <text x={4} y={-ringR(i) - 4} className="ring-label">
+                {p}
+              </text>
+            </g>
+          ))}
 
           {links.map((l) => {
             const s = l.source as GNode;
@@ -459,14 +589,7 @@ export function Radar({ tickets, sources, changedSources, loggedSources, hits, s
             const labelOpacity = hovered ? (lit(n.id) ? 1 : 0.08) : focus && !focused.has(n.id) ? 0.15 : emphasized ? 1 : zoomLabelAlpha;
             // Like Obsidian: short tags by default, full names on hover, selection or when zoomed in.
             const full = isHover || isSelected || view.k >= 1.6;
-            const label =
-              n.kind === 'console'
-                ? 'Console'
-                : ticket
-                  ? full
-                    ? `${AREA_SHORT[ticket.area]} · ${ticket.short}`
-                    : AREA_SHORT[ticket.area]
-                  : (source?.name ?? n.id);
+            const label = n.kind === 'console' ? 'Console' : ticket ? (full ? `${ticket.id} · ${ticket.short}` : ticket.id) : (source?.name ?? n.id);
             const sub = ticket
               ? isHover || isSelected
                 ? `${ticket.id} · ${ticket.status.replace('_', ' ')}`
@@ -513,10 +636,6 @@ export function Radar({ tickets, sources, changedSources, loggedSources, hits, s
           })}
         </g>
       </svg>
-      <div className="graph-controls">
-        <button onClick={() => setGuide(true)}>How to read this map</button>
-        <button onClick={() => setView({ x: 0, y: 0, k: 1 })}>Reset view</button>
-      </div>
       {focus && (
         <div className="focus-banner">
           <span>

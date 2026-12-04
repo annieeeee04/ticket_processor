@@ -34,6 +34,56 @@ export const AREA_SHORT: Record<Area, string> = {
   Prod: 'PROD',
 };
 
+/**
+ * The teams that own tickets, in the order work flows through them. A ticket's key starts with
+ * its team's letters and a five-digit number (BE-10003); the server hands out the numbers
+ * (backend/app/ticket_keys.py has the same table).
+ */
+export const TEAMS = [
+  { key: 'PM', name: 'Product', areas: ['Idea'] },
+  { key: 'DB', name: 'Database', areas: ['Database'] },
+  { key: 'DPLAT', name: 'Data Platform', areas: ['Data platform'] },
+  { key: 'DATA', name: 'Data Pipeline', areas: ['Data pipeline'] },
+  { key: 'BE', name: 'Backend', areas: ['Backend'] },
+  { key: 'FE', name: 'Frontend', areas: ['Frontend'] },
+  { key: 'OPS', name: 'DevOps', areas: ['STG', 'Prod'] },
+  { key: 'QA', name: 'QA', areas: ['QA'] },
+] as const satisfies readonly { key: string; name: string; areas: readonly Area[] }[];
+
+export type TeamKey = (typeof TEAMS)[number]['key'];
+
+export const TEAM_OF_AREA = Object.fromEntries(TEAMS.flatMap((t) => t.areas.map((a) => [a, t.key]))) as Record<Area, TeamKey>;
+
+/** The team a ticket belongs to, from its key (falls back to its area for older keys). */
+export function teamOf(t: { id: string; area: Area }): TeamKey {
+  const prefix = t.id.split('-')[0];
+  return (TEAMS.find((team) => team.key === prefix)?.key ?? TEAM_OF_AREA[t.area]) as TeamKey;
+}
+
+/** The number in a key (BE-10003 → 10003), for "newest first"; 0 if there is none. */
+export function keyNumber(id: string): number {
+  return Number(/-(\d+)$/.exec(id)?.[1] ?? 0);
+}
+
+/** Every ticket that must land before this one, and every ticket that waits on it. */
+export function chainOf(id: string, tickets: { id: string; after?: string[] }[]): Set<string> {
+  const before = new Map(tickets.map((t) => [t.id, t.after ?? []]));
+  const waiting = new Map<string, string[]>();
+  for (const t of tickets) for (const a of t.after ?? []) waiting.set(a, [...(waiting.get(a) ?? []), t.id]);
+  const chain = new Set([id]);
+  for (const step of [before, waiting]) {
+    const queue = [id];
+    while (queue.length) {
+      for (const next of step.get(queue.shift()!) ?? [])
+        if (!chain.has(next)) {
+          chain.add(next);
+          queue.push(next);
+        }
+    }
+  }
+  return chain;
+}
+
 /** A table or service other teams own. The watcher compares snapshots of these. */
 export interface Source {
   id: string;

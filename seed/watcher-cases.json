@@ -11,19 +11,19 @@
           "summary": "public.orders moved to Databricks as sales.orders; the Redshift copy stopped updating"
         },
         "direct": [
-          "RR-1",
-          "CR-1"
+          "DATA-10001",
+          "BE-10002"
         ],
         "downstream": [
-          "RR-2",
-          "CR-2",
-          "RR-3",
-          "CR-3",
-          "RR-4",
-          "CR-4",
-          "RR-5",
-          "CR-5",
-          "RR-6"
+          "BE-10001",
+          "FE-10002",
+          "FE-10001",
+          "OPS-10003",
+          "OPS-10001",
+          "QA-10002",
+          "QA-10001",
+          "OPS-10004",
+          "OPS-10002"
         ],
         "level": 3,
         "fix": "Switch reads to sales.orders in Databricks. Before switching, compare 30 days of row counts and totals between the old and new tables."
@@ -42,14 +42,14 @@
           "summary": "public.orders.amount_usd was renamed to amount"
         },
         "direct": [
-          "RR-1"
+          "DATA-10001"
         ],
         "downstream": [
-          "RR-2",
-          "RR-3",
-          "RR-4",
-          "RR-5",
-          "RR-6"
+          "BE-10001",
+          "FE-10001",
+          "OPS-10001",
+          "QA-10001",
+          "OPS-10002"
         ],
         "level": 3,
         "fix": "Replace amount_usd with amount in every query that reads public.orders, then rerun the ticket's acceptance check."
@@ -136,14 +136,14 @@
           "summary": "staging-environment.POST /deploy was renamed to POST /v2/deploy"
         },
         "direct": [
-          "RR-4",
-          "CR-3"
+          "OPS-10001",
+          "OPS-10003"
         ],
         "downstream": [
-          "RR-5",
-          "CR-4",
-          "RR-6",
-          "CR-5"
+          "QA-10001",
+          "QA-10002",
+          "OPS-10002",
+          "OPS-10004"
         ],
         "level": 3,
         "fix": "Replace POST /deploy with POST /v2/deploy in every query that reads staging-environment, then rerun the ticket's acceptance check."

@@ -11,6 +11,7 @@ Every call is metered in llm_usage, and calls stop once the month's budget is sp
 """
 
 import json
+from collections.abc import Callable
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
@@ -22,6 +23,7 @@ from app import events, ideas, queries
 from app.config import settings
 from app.tables import ideas as ideas_table
 from app.tables import llm_usage
+from app.ticket_keys import key_maker
 
 BUILD_AREAS = ("Database", "Data platform", "Data pipeline", "Backend", "Frontend")
 PRIORITIES = ("major", "medium", "low")
@@ -229,10 +231,10 @@ def _has_cycle(tickets: list[dict]) -> bool:
     return any(visit(k) for k in graph)
 
 
-def to_drafts(plan: dict, idea_ticket: dict, project: str) -> list[dict]:
-    """Wrap Claude's build tickets in the fixed frame: Idea first, STG -> QA -> Prod last."""
-    prefix = idea_ticket["id"].rsplit("-", 1)[0]
-    ids = {t["key"]: f"{prefix}-{i + 1}" for i, t in enumerate(plan["tickets"])}
+def to_drafts(plan: dict, idea_ticket: dict, project: str, next_key: Callable[[str], str]) -> list[dict]:
+    """Wrap Claude's build tickets in the fixed frame: Idea first, STG -> QA -> Prod last.
+    next_key gives each ticket its team's next key (app.ticket_keys)."""
+    ids = {t["key"]: next_key(t["area"]) for t in plan["tickets"]}
     build = []
     for t in plan["tickets"]:
         uses: dict[str, list[str]] = {}
@@ -255,8 +257,7 @@ def to_drafts(plan: dict, idea_ticket: dict, project: str) -> list[dict]:
         )
     depended_on = {a for t in build for a in t["after"]}
     leaves = [t["id"] for t in build if t["id"] not in depended_on]
-    n = len(build) + 1
-    stg, qa, prod = f"{prefix}-{n}", f"{prefix}-{n + 1}", f"{prefix}-{n + 2}"
+    stg, qa, prod = next_key("STG"), next_key("QA"), next_key("Prod")
     release = [
         {
             "id": stg,
@@ -445,8 +446,8 @@ def draft_idea(engine: Engine, idea_id: str) -> ideas.IdeaOut:
             )
         raise DraftInvalid(problems)
 
-    drafts = to_drafts(plan, idea_ticket, idea.project)
     with engine.begin() as conn:
+        drafts = to_drafts(plan, idea_ticket, idea.project, key_maker(conn))
         # Re-check inside the write: someone may have decided the idea while Claude was thinking.
         if ideas.get_idea(conn, idea_id).decision in ("go", "pass"):
             raise ideas.IdeaConflict(f"“{idea.title}” was decided while drafting; the plan was not saved.")

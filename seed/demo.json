@@ -89,7 +89,7 @@
   ],
   "tickets": [
     {
-      "id": "RR-0",
+      "id": "PM-10001",
       "project": "Revenue report",
       "area": "Idea",
       "short": "Idea approved",
@@ -101,7 +101,7 @@
       "status": "done"
     },
     {
-      "id": "RR-1",
+      "id": "DATA-10001",
       "project": "Revenue report",
       "area": "Data pipeline",
       "short": "Monthly revenue job",
@@ -118,14 +118,14 @@
         }
       ],
       "after": [
-        "RR-0"
+        "PM-10001"
       ],
       "acceptance": "Monthly totals match the finance close within 0.5%.",
       "suggestion": "Read public.orders incrementally by created_at; upsert into revenue_monthly.",
       "status": "in_progress"
     },
     {
-      "id": "RR-2",
+      "id": "BE-10001",
       "project": "Revenue report",
       "area": "Backend",
       "short": "Revenue API",
@@ -141,14 +141,14 @@
         }
       ],
       "after": [
-        "RR-1"
+        "DATA-10001"
       ],
       "acceptance": "Responds in under 500 ms for a full month.",
       "suggestion": "Join revenue_monthly with accounts on account_id; cache per month.",
       "status": "todo"
     },
     {
-      "id": "RR-3",
+      "id": "FE-10001",
       "project": "Revenue report",
       "area": "Frontend",
       "short": "Revenue report page",
@@ -156,14 +156,14 @@
       "priority": "medium",
       "uses": [],
       "after": [
-        "RR-2"
+        "BE-10001"
       ],
       "acceptance": "CSV opens in Excel with correct currency formatting.",
       "suggestion": "Reuse the existing table component; stream the CSV from the API.",
       "status": "todo"
     },
     {
-      "id": "RR-4",
+      "id": "OPS-10001",
       "project": "Revenue report",
       "area": "STG",
       "short": "Deploy to staging",
@@ -178,14 +178,14 @@
         }
       ],
       "after": [
-        "RR-3"
+        "FE-10001"
       ],
       "acceptance": "Smoke tests pass on staging.",
       "suggestion": "Deploy behind a feature flag that is off by default.",
       "status": "todo"
     },
     {
-      "id": "RR-5",
+      "id": "QA-10001",
       "project": "Revenue report",
       "area": "QA",
       "short": "QA sign-off",
@@ -193,14 +193,14 @@
       "priority": "medium",
       "uses": [],
       "after": [
-        "RR-4"
+        "OPS-10001"
       ],
       "acceptance": "No open major bugs; QA sign-off recorded.",
       "suggestion": "Write the test plan from each ticket’s acceptance criteria.",
       "status": "todo"
     },
     {
-      "id": "RR-6",
+      "id": "OPS-10002",
       "project": "Revenue report",
       "area": "Prod",
       "short": "Release to prod",
@@ -208,14 +208,14 @@
       "priority": "major",
       "uses": [],
       "after": [
-        "RR-5"
+        "QA-10001"
       ],
       "acceptance": "No error-rate increase in the 24 hours after release.",
       "suggestion": "Roll out to 10% of accounts first.",
       "status": "todo"
     },
     {
-      "id": "CR-0",
+      "id": "PM-10002",
       "project": "Churn risk",
       "area": "Idea",
       "short": "Idea approved",
@@ -227,7 +227,7 @@
       "status": "done"
     },
     {
-      "id": "CR-1",
+      "id": "BE-10002",
       "project": "Churn risk",
       "area": "Backend",
       "short": "Churn score API",
@@ -252,14 +252,14 @@
         }
       ],
       "after": [
-        "CR-0"
+        "PM-10002"
       ],
       "acceptance": "Score is between 0 and 100 and documented in the API spec.",
       "suggestion": "Compute the score on request; cache it for 24 hours per account.",
       "status": "in_progress"
     },
     {
-      "id": "CR-2",
+      "id": "FE-10002",
       "project": "Churn risk",
       "area": "Frontend",
       "short": "Churn badge",
@@ -267,14 +267,14 @@
       "priority": "low",
       "uses": [],
       "after": [
-        "CR-1"
+        "BE-10002"
       ],
       "acceptance": "Badge loads without delaying the rest of the page.",
       "suggestion": "Fetch the score lazily after the page renders.",
       "status": "todo"
     },
     {
-      "id": "CR-3",
+      "id": "OPS-10003",
       "project": "Churn risk",
       "area": "STG",
       "short": "Deploy to staging",
@@ -289,14 +289,14 @@
         }
       ],
       "after": [
-        "CR-2"
+        "FE-10002"
       ],
       "acceptance": "Smoke tests pass on staging.",
       "suggestion": "Deploy behind a feature flag that is off by default.",
       "status": "todo"
     },
     {
-      "id": "CR-4",
+      "id": "QA-10002",
       "project": "Churn risk",
       "area": "QA",
       "short": "QA sign-off",
@@ -304,14 +304,14 @@
       "priority": "medium",
       "uses": [],
       "after": [
-        "CR-3"
+        "OPS-10003"
       ],
       "acceptance": "No open major bugs; QA sign-off recorded.",
       "suggestion": "Write the test plan from each ticket’s acceptance criteria.",
       "status": "todo"
     },
     {
-      "id": "CR-5",
+      "id": "OPS-10004",
       "project": "Churn risk",
       "area": "Prod",
       "short": "Release to prod",
@@ -319,7 +319,7 @@
       "priority": "major",
       "uses": [],
       "after": [
-        "CR-4"
+        "QA-10002"
       ],
       "acceptance": "No error-rate increase in the 24 hours after release.",
       "suggestion": "Roll out to 10% of accounts first.",

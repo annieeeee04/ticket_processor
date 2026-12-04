@@ -33,14 +33,14 @@ describe('analyzeImpact', () => {
   it('flags only tickets that read the renamed column, plus everything after them', () => {
     const [{ impact }] = detect('rename-amount');
     expect(impact.level).toBe(3);
-    expect(impact.direct).toEqual(['RR-1']); // CR-1 reads orders but not amount_usd
-    expect(impact.downstream).toEqual(['RR-2', 'RR-3', 'RR-4', 'RR-5', 'RR-6']);
+    expect(impact.direct).toEqual(['DATA-10001']); // BE-10002 reads orders but not amount_usd
+    expect(impact.downstream).toEqual(['BE-10001', 'FE-10001', 'OPS-10001', 'QA-10001', 'OPS-10002']);
   });
 
   it('flags every reader of a moved table', () => {
     const [{ impact }] = detect('migrate-orders');
     expect(impact.level).toBe(3);
-    expect(impact.direct.sort()).toEqual(['CR-1', 'RR-1']);
+    expect(impact.direct.sort()).toEqual(['BE-10002', 'DATA-10001']);
   });
 
   it('only logs changes nobody reads', () => {
@@ -52,7 +52,7 @@ describe('analyzeImpact', () => {
   });
 
   it('ignores tickets that are already done', () => {
-    const done = EXISTING_TICKETS.map((t) => (t.id === 'RR-1' ? { ...t, status: 'done' as const } : t));
+    const done = EXISTING_TICKETS.map((t) => (t.id === 'DATA-10001' ? { ...t, status: 'done' as const } : t));
     const next = apply('rename-amount');
     const [change] = diffSources(SOURCES, next);
     expect(analyzeImpact(change, done, next[0]).direct).toEqual([]);

@@ -28,16 +28,16 @@ def test_radar_keeps_order(client: TestClient):
 
 
 def test_ticket_detail_has_reads_and_dependencies(client: TestClient):
-    res = client.get("/api/tickets/RR-2")
+    res = client.get("/api/tickets/BE-10001")
     assert res.status_code == 200
     ticket = res.json()
     assert ticket["area"] == "Backend"
-    assert ticket["after"] == ["RR-1"]
+    assert ticket["after"] == ["DATA-10001"]
     assert ticket["uses"] == [{"source": "accounts", "columns": ["account_id", "name"]}]
 
 
 def test_ticket_without_dependencies_omits_after(client: TestClient):
-    assert "after" not in client.get("/api/tickets/RR-0").json()
+    assert "after" not in client.get("/api/tickets/PM-10001").json()
 
 
 def test_unknown_ticket_is_404(client: TestClient):
@@ -55,7 +55,9 @@ def test_seed_refuses_to_overwrite_without_reset(engine: Engine):
 
 def test_database_rejects_a_ticket_depending_on_itself(engine: Engine):
     with engine.connect() as conn, pytest.raises(IntegrityError):
-        conn.execute(insert(ticket_dependencies).values(ticket_id="RR-1", depends_on_id="RR-1", position=9))
+        conn.execute(
+            insert(ticket_dependencies).values(ticket_id="DATA-10001", depends_on_id="DATA-10001", position=9)
+        )
 
 
 def test_database_rejects_an_unknown_area(engine: Engine):

@@ -68,7 +68,7 @@ main { flex: 1; display: grid; grid-template-columns: minmax(280px, var(--split,
 main:has(.resize-handle.active) { cursor: col-resize; user-select: none; }
 
 .radar-panel { padding: 16px; display: flex; flex-direction: column; align-items: center; min-width: 0; }
-.graph-wrap { position: relative; width: 100%; padding-top: 28px; }
+.graph-wrap { position: relative; width: 100%; }
 .graph { width: 100%; height: auto; max-height: calc(100vh - 170px); display: block; cursor: grab; touch-action: none; user-select: none; }
 .graph:active { cursor: grabbing; }
 .ring { fill: none; stroke: #2a2a2a; stroke-width: 1; stroke-dasharray: 2 6; }
@@ -79,8 +79,6 @@ main:has(.resize-handle.active) { cursor: col-resize; user-select: none; }
 .glabel { fill: var(--muted); font-size: 12.5px; text-anchor: middle; }
 .glabel.strong { fill: var(--text); font-weight: 600; }
 .gsub { fill: var(--muted); font-size: 11px; text-anchor: middle; }
-.graph-controls { position: absolute; top: 4px; right: 4px; display: flex; gap: 10px; align-items: center; font-size: 12px; color: var(--muted); }
-.graph-controls button { padding: 4px 10px; font-size: 12px; }
 .pulse { fill: none; stroke: var(--alert); stroke-width: 2; transform-box: fill-box; transform-origin: center; animation: pulse 1.2s ease-out infinite; }
 @keyframes pulse { from { opacity: 1; transform: scale(0.8); } to { opacity: 0; transform: scale(1.6); } }
 
@@ -196,7 +194,7 @@ dd.outdated em { text-decoration: none; display: inline; color: var(--alert); fo
 .via { color: var(--muted); font-size: 12px; margin-left: 6px; }
 
 /* ---- Radar slices and propagation ---- */
-.slice { stroke: #2c2c2c; stroke-width: 1; stroke-dasharray: 2 6; }
+.slice { stroke: #45454d; stroke-width: 1; stroke-dasharray: 4 4; }
 .project-label { fill: #6f6f78; font-size: 12px; text-anchor: middle; font-weight: 600; letter-spacing: 0.04em; }
 .edge-warn { stroke-dasharray: 6 5; animation: flow 1.2s linear infinite; }
 .legend .legend-warn { border: 2px dashed #e9b949; }
@@ -334,7 +332,6 @@ h3.more { margin-top: 8px; padding-top: 12px; border-top: 1px solid var(--line);
 
 .legend-group { color: var(--text); }
 
-.graph-controls button { white-space: nowrap; }
 /* Below the map, not over it, so it never hides what it points at. */
 .focus-banner { margin-top: 8px; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 12px; border-radius: 8px; background: rgba(38, 38, 38, 0.92); border: 1px solid var(--accent); font-size: 13px; }
 .focus-banner button { padding: 4px 10px; font-size: 12.5px; white-space: nowrap; }
@@ -375,3 +372,24 @@ h3.more { margin-top: 8px; padding-top: 12px; border-top: 1px solid var(--line);
 .team-block { margin-bottom: 18px; }
 .team-block .team-name { margin: 0; font-size: 15px; }
 .team-block .small { margin: 2px 0 8px; }
+
+/* Map: search, filters, team slices and project rings */
+.map-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 6px; font-size: 12.5px; }
+.map-tools select, .map-search input { background: var(--panel, #262626); color: var(--text); border: 1px solid var(--border, #3a3a3a); border-radius: 6px; padding: 4px 8px; font-size: 12.5px; }
+.map-search { position: relative; flex: 1 1 200px; min-width: 160px; }
+.map-search input { width: 100%; box-sizing: border-box; }
+.map-search input:focus, .map-tools select:focus { outline: none; border-color: var(--accent); }
+.map-results { position: absolute; z-index: 20; top: calc(100% + 4px); left: 0; right: 0; min-width: 280px; margin: 0; padding: 4px; list-style: none; background: #262626; border: 1px solid var(--accent); border-radius: 8px; box-shadow: 0 10px 30px rgba(0,0,0,0.5); }
+.map-results li { padding: 0; }
+.map-results li.muted { padding: 6px 8px; }
+.map-results button { width: 100%; text-align: left; border: none; background: none; padding: 6px 8px; border-radius: 6px; font-size: 12.5px; }
+.map-results button:hover, .map-results button:focus { background: rgba(139, 108, 239, 0.18); outline: none; }
+.map-count { white-space: nowrap; }
+.map-buttons { margin-left: auto; display: flex; gap: 8px; }
+.map-buttons button { padding: 4px 10px; font-size: 12px; white-space: nowrap; }
+.team-slice { fill: rgba(255, 255, 255, 0.012); stroke: none; }
+.team-slice.odd { fill: rgba(255, 255, 255, 0.035); }
+.team-slice.off { fill: rgba(0, 0, 0, 0.25); }
+.team-label { font-weight: 600; }
+.project-ring { fill: none; stroke: rgba(255, 255, 255, 0.07); stroke-dasharray: 2 4; }
+.ring-label { fill: var(--muted); font-size: 9.5px; }

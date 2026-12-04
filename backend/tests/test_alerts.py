@@ -86,7 +86,7 @@ def test_approve_updates_the_tickets_and_cannot_repeat(demo: TestClient, engine:
     assert res.json()["status"] == "approved" and res.json()["resolvedVia"] == "radar"
     with engine.connect() as conn:
         assert (
-            conn.execute(select(tickets.c.suggestion).where(tickets.c.id == "RR-1")).scalar_one()
+            conn.execute(select(tickets.c.suggestion).where(tickets.c.id == "DATA-10001")).scalar_one()
             == alert["fix"]
         )
     assert demo.post(f"/api/alerts/{alert['id']}/resolve", json={"action": "approve"}).status_code == 409
