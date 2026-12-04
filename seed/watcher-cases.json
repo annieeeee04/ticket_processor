@@ -69,7 +69,7 @@
         "direct": [],
         "downstream": [],
         "level": 1,
-        "fix": "Ask the Data Platform team what replaces feature. Until then, these tickets cannot be built as written."
+        "fix": "No open ticket reads usage_events.feature, so nothing needs to change. Logged for reference."
       }
     ]
   },
@@ -102,7 +102,7 @@
         "direct": [],
         "downstream": [],
         "level": 1,
-        "fix": "Ask the Billing team when invoices will update again, and add a freshness check that fails the job when data is older than 1 day."
+        "fix": "No open ticket reads invoices, so nothing needs to change. Logged for reference."
       }
     ]
   },
@@ -120,7 +120,7 @@
         "direct": [],
         "downstream": [],
         "level": 1,
-        "fix": "Replace POST /send with POST /v2/messages in every query that reads notification-service, then rerun the ticket's acceptance check."
+        "fix": "No open ticket reads notification-service.POST /send, so nothing needs to change. Logged for reference."
       }
     ]
   },

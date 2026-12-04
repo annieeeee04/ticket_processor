@@ -105,7 +105,14 @@ export function analyzeImpact(change: Change, tickets: Ticket[], source: Source)
   else if (change.kind === 'stale') level = 2;
   else level = 3;
 
-  return { direct, downstream, level, fix: suggestFix(change, source) };
+  return { direct, downstream, level, fix: direct.length ? suggestFix(change, source) : nothingReads(change, source) };
+}
+
+/** With no open ticket reading the change, the fix is only to note it, whatever the change was. */
+function nothingReads(change: Change, source: Source): string {
+  if (change.kind === 'column_added') return 'No action needed. Logged for reference.';
+  const what = change.column !== undefined ? `${source.name}.${change.column}` : source.name;
+  return `No open ticket reads ${what}, so nothing needs to change. Logged for reference.`;
 }
 
 function suggestFix(change: Change, source: Source): string {
