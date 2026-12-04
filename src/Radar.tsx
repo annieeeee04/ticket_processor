@@ -19,15 +19,25 @@ import { AREA_SHORT, type Area, type Priority, type Source, type Ticket } from '
 
 export type Hit = 'direct' | 'downstream';
 
+export interface RadarFocus {
+  /** Node ids to keep lit: tickets, tables and services, 'console'. */
+  ids: Set<string>;
+  title: string;
+  /** Follows the title in the banner, e.g. ": its tickets and the tables they read." */
+  note: string;
+}
+
 interface Props {
   tickets: Ticket[];
   sources: Source[];
   changedSources: Set<string>;
+  /** Tables that changed but that no open ticket reads (Level 1): marked, not red. */
+  loggedSources?: Set<string>;
   hits: Map<string, Hit>;
   selectedId: string | null;
   onSelect: (id: string) => void;
-  /** The picked idea's project: everything else fades so its tickets stand out. */
-  focus?: { project: string; title: string; draft: boolean } | null;
+  /** What to single out (a picked idea's tickets, or an alert's table and tickets): everything else fades. */
+  focus?: RadarFocus | null;
   onClearFocus?: () => void;
 }
 
@@ -79,6 +89,9 @@ function Guide({ onClose }: { onClose: () => void }) {
         <li>
           <span className="key key-alert" /> <b>Red</b>: a table changed without notice, and the tickets that read it. <span className="key key-warn" />{' '}
           <b>Yellow dashed</b>: tickets that come after those and may be affected.
+        </li>
+        <li>
+          <span className="key key-logged" /> <b>Grey dashed ring</b>: a table changed, but no open ticket reads what changed. Logged only.
         </li>
       </ul>
       <p className="muted">Hover a dot to see what it connects to; click it for details. Scroll to zoom, drag to move.</p>
@@ -146,7 +159,7 @@ function circularMean(angles: number[]) {
   return Math.atan2(y, x);
 }
 
-export function Radar({ tickets, sources, changedSources, hits, selectedId, onSelect, focus, onClearFocus }: Props) {
+export function Radar({ tickets, sources, changedSources, loggedSources, hits, selectedId, onSelect, focus, onClearFocus }: Props) {
   const [guide, setGuide] = useState(() => !seenGuide());
   function closeGuide() {
     setGuide(false);
@@ -328,16 +341,7 @@ export function Radar({ tickets, sources, changedSources, hits, selectedId, onSe
       if (t === hovered) neighbors.add(s);
     }
   }
-  // Focus: the picked idea's tickets, the tables they read, and the console.
-  const focused = new Set<string>();
-  if (focus) {
-    focused.add('console');
-    for (const t of tickets)
-      if (t.project === focus.project) {
-        focused.add(t.id);
-        for (const u of t.uses) focused.add(u.source);
-      }
-  }
+  const focused = focus?.ids ?? new Set<string>();
   const inFocus = (id: string) => !focus || focused.has(id);
   const lit = (id: string) => (hovered ? id === hovered || neighbors.has(id) : inFocus(id));
   const zoomLabelAlpha = clamp((view.k - 0.55) / 0.35, 0, 1);
@@ -446,12 +450,13 @@ export function Radar({ tickets, sources, changedSources, hits, selectedId, onSe
             const isSelected = n.id === selectedId;
             const hit = hits.get(n.id);
             const changed = changedSources.has(n.id);
+            const logged = !changed && !!loggedSources?.has(n.id);
             const draft = ticket?.status === 'draft';
             const done = ticket?.status === 'done';
             const color =
               n.kind === 'console' ? ACCENT : ticket ? PRIORITY_COLOR[ticket.priority] : changed ? ALERT : SOURCE_FILL;
-            const emphasized = isHover || isSelected || !!hit || changed || n.kind === 'console' || (!!focus && focused.has(n.id));
-            const labelOpacity = hovered ? (lit(n.id) ? 1 : 0.08) : emphasized ? 1 : zoomLabelAlpha;
+            const emphasized = isHover || isSelected || !!hit || changed || logged || n.kind === 'console' || (!!focus && focused.has(n.id));
+            const labelOpacity = hovered ? (lit(n.id) ? 1 : 0.08) : focus && !focused.has(n.id) ? 0.15 : emphasized ? 1 : zoomLabelAlpha;
             // Like Obsidian: short tags by default, full names on hover, selection or when zoomed in.
             const full = isHover || isSelected || view.k >= 1.6;
             const label =
@@ -466,9 +471,11 @@ export function Radar({ tickets, sources, changedSources, hits, selectedId, onSe
               ? isHover || isSelected
                 ? `${ticket.id} · ${ticket.status.replace('_', ' ')}`
                 : null
-              : source && (isHover || isSelected || changed)
-                ? source.system
-                : null;
+              : logged
+                ? 'changed · nothing reads it'
+                : source && (isHover || isSelected || changed)
+                  ? source.system
+                  : null;
 
             return (
               <g
@@ -480,6 +487,7 @@ export function Radar({ tickets, sources, changedSources, hits, selectedId, onSe
                 onPointerLeave={() => !dragRef.current && setHovered(null)}
               >
                 {(hit === 'direct' || changed) && <circle cx={x} cy={y} r={r + 6} className="pulse" />}
+                {logged && <circle cx={x} cy={y} r={r + 5} className="logged-ring" />}
                 {hit === 'downstream' && <circle cx={x} cy={y} r={r + 4} fill="none" stroke={WARN} strokeWidth={1.5} strokeDasharray="3 2" />}
                 {(isSelected || isHover) && <circle cx={x} cy={y} r={r + 4} fill="none" stroke={ACCENT} strokeWidth={1.5} />}
                 <circle
@@ -513,7 +521,7 @@ export function Radar({ tickets, sources, changedSources, hits, selectedId, onSe
         <div className="focus-banner">
           <span>
             Showing <b>{focus.title}</b>
-            {focus.draft ? ': its draft tickets (dashed) and the tables they read.' : ': its tickets and the tables they read.'} Other projects are faded.
+            {focus.note} Everything else is faded.
           </span>
           {onClearFocus && (
             <button className="ghost" onClick={onClearFocus}>

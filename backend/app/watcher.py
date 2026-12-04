@@ -138,7 +138,16 @@ def analyze_impact(change: Change, tickets: list[Ticket], source: Source) -> dic
     else:
         level = 3
 
-    return {"direct": direct, "downstream": downstream, "level": level, "fix": suggest_fix(change, source)}
+    fix = suggest_fix(change, source) if direct else nothing_reads(change, source)
+    return {"direct": direct, "downstream": downstream, "level": level, "fix": fix}
+
+
+def nothing_reads(change: Change, source: Source) -> str:
+    """With no open ticket reading the change, the fix is only to note it, whatever the change was."""
+    if change["kind"] == "column_added":
+        return "No action needed. Logged for reference."
+    what = f"{source['name']}.{change['column']}" if change.get("column") is not None else source["name"]
+    return f"No open ticket reads {what}, so nothing needs to change. Logged for reference."
 
 
 def suggest_fix(change: Change, source: Source) -> str:

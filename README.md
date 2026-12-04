@@ -37,6 +37,8 @@ change another team makes to a table or service your tickets depend on.
    - Level 3: approval request, on the radar and in Slack (a read table, column or endpoint moved,
      renamed or dropped)
 
+   A Level 1 change still shows on the map, as a grey dashed ring on the table. Each alert has
+   **Show on map** (singles out the table and the tickets it touches) and ⤢ (a larger window).
    Nothing is approved by default. The DevOps team owns the staging deploy hook every STG ticket
    uses, so its change shows a wide blast radius.
 5. **Activity log.** An append-only record of who did what, when, and from where (radar or Slack),
