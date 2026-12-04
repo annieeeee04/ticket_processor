@@ -393,3 +393,35 @@ h3.more { margin-top: 8px; padding-top: 12px; border-top: 1px solid var(--line);
 .team-label { font-weight: 600; }
 .project-ring { fill: none; stroke: rgba(255, 255, 255, 0.07); stroke-dasharray: 2 4; }
 .ring-label { fill: var(--muted); font-size: 9.5px; }
+
+/* Sign-in (demo) and team permissions */
+.signed-in { white-space: nowrap; }
+.signed-in b { font-weight: 600; }
+.sign-in h2 { margin-top: 0; }
+.sign-in-team { margin-top: 14px; }
+.sign-in-team h3 { margin: 0 0 6px; font-size: 13.5px; text-transform: none; letter-spacing: 0; color: var(--text); }
+.sign-in-team h3 .muted { font-weight: 400; }
+.people { display: flex; flex-wrap: wrap; gap: 8px; }
+.people button { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; padding: 8px 12px; min-width: 170px; text-align: left; }
+.people button.active { border-color: var(--accent); background: rgba(139, 108, 239, 0.15); }
+.permit-note { font-size: 12.5px; color: var(--muted); margin: 6px 0 0; }
+.log .person { font-size: 12px; color: var(--text); font-weight: 600; margin-right: 4px; }
+
+/* Talking to a table's owner on an alert */
+.owner-thread { margin-top: 16px; border-top: 1px solid #333; padding-top: 10px; }
+.owner-thread h3 { margin-top: 0; }
+.requests { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.request { border: 1px solid #3a3a3a; border-radius: 8px; padding: 8px 10px; }
+.request p { margin: 6px 0 0; }
+.request.approved { border-color: rgba(70, 167, 88, 0.6); }
+.request.rejected { opacity: 0.75; }
+.request-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.kind { font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; font-weight: 700; }
+.kind-question { color: var(--accent); }
+.kind-proposal { color: #e9b949; }
+.request-status { margin-left: auto; font-size: 12px; color: var(--muted); }
+.request-status.approved, .request-status.answered { color: #46a758; }
+.request .reply { border-left: 2px solid var(--accent); padding-left: 8px; }
+.reply-form, .ask-form { margin-top: 8px; display: flex; flex-direction: column; gap: 6px; }
+.reply-form textarea, .ask-form textarea { width: 100%; box-sizing: border-box; background: #262626; color: var(--text); border: 1px solid #3a3a3a; border-radius: 6px; padding: 6px 8px; font: inherit; font-size: 13px; resize: vertical; }
+.reply-form textarea:focus, .ask-form textarea:focus { outline: none; border-color: var(--accent); }

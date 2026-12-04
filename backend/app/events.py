@@ -22,6 +22,7 @@ def log(
     via: str | None = None,
     subject_type: str | None = None,
     subject_id: str | int | None = None,
+    person: str | None = None,
 ) -> None:
     conn.execute(
         insert(events).values(
@@ -31,6 +32,7 @@ def log(
             via=via,
             subject_type=subject_type,
             subject_id=None if subject_id is None else str(subject_id),
+            person=person,
         )
     )
 
@@ -58,10 +60,14 @@ def list_events(
 ) -> list[EventOut]:
     """Newest first. `before` pages back (ids below it); `after` fetches only what is newer."""
     query = select(events).order_by(events.c.id.desc()).limit(min(max(limit, 1), MAX_PAGE))
-    for word in (q or "").split():  # every word must appear, in the text or the kind
+    for word in (q or "").split():  # every word must appear, in the text, the kind or the person
         pattern = _like(word)
         query = query.where(
-            or_(events.c.text.ilike(pattern, escape="\\"), events.c.kind.ilike(pattern, escape="\\"))
+            or_(
+                events.c.text.ilike(pattern, escape="\\"),
+                events.c.kind.ilike(pattern, escape="\\"),
+                events.c.person.ilike(pattern, escape="\\"),
+            )
         )
     if since is not None:
         query = query.where(events.c.at >= since)
@@ -84,6 +90,7 @@ def list_events(
             text=r.text,
             subject_type=r.subject_type,
             subject_id=r.subject_id,
+            person=r.person,
         )
         for r in rows
     ]

@@ -4,6 +4,7 @@ import {
   server,
   type ClaudeBudget,
   type DataOrigin,
+  type AlertRequest,
   type ServerAlert,
   type ServerEffort,
   type ServerEvent,
@@ -12,6 +13,21 @@ import {
   type ServerUpstreamAction,
 } from './api';
 import { applyUpstream, AREA_ORDER, AREA_SHORT, chainOf, IDEAS, UPSTREAM_ACTIONS, type Idea, type RadarData, type Source, type Ticket } from './data';
+import {
+  affectedOnly,
+  affectedTeams,
+  labelOf,
+  notOwner,
+  ownerOnly,
+  PEOPLE,
+  productOnly,
+  rememberedPerson,
+  rememberPerson,
+  teamOfOwner,
+  TEAM_LIST,
+  type Permit,
+  type Person,
+} from './access';
 import { ActivityLog, LOG_PAGE, MAX_LOG_ENTRIES, NO_FILTER, timeWindow, type LogEntry, type LogFilter } from './ActivityLog';
 import { Modal } from './Modal';
 import { ResizeHandle, useSplit } from './ResizeHandle';
@@ -33,6 +49,8 @@ interface Alert {
   status: 'open' | 'held' | 'approved' | 'logged';
   detectedAt: string;
   latencySec: number | null;
+  resolvedBy?: string;
+  requests: AlertRequest[];
 }
 
 const SCAN_SECONDS = 3;
@@ -71,6 +89,8 @@ function fromServer(a: ServerAlert): Alert {
     status: a.status,
     detectedAt: timeOf(a.detectedAt),
     latencySec: a.latencySec ?? null,
+    resolvedBy: a.resolvedBy,
+    requests: a.requests ?? [],
   };
 }
 
@@ -88,7 +108,7 @@ function toIdea(i: ServerIdea): Idea {
 
 // Server log ids are negative so they never clash with this page's own entries.
 function eventToLog(e: ServerEvent): LogEntry {
-  return { id: -e.id, serverId: e.id, at: e.at, time: timeOf(e.at), actor: e.actor, via: e.via, text: e.text };
+  return { id: -e.id, serverId: e.id, at: e.at, time: timeOf(e.at), actor: e.actor, via: e.via, text: e.text, person: e.person };
 }
 
 function appliedFromServer(list: ServerUpstreamAction[]): Record<string, { at: string; alertId?: number }> {
@@ -131,6 +151,10 @@ export default function App({ initial, origin }: { initial: RadarData; origin: D
   logFilterRef.current = logFilter;
   const [selected, setSelected] = useState<string | null>(null);
   const [splitPct, setSplitPct] = useSplit();
+  // Who is signed in. The demo picks a fictional person; production uses the company's SSO.
+  const [me, setMe] = useState<Person | null>(() => (origin === 'api' ? null : rememberedPerson()));
+  const [signInOpen, setSignInOpen] = useState(false);
+  const meLabel = me ? labelOf(me) : undefined;
   const mainRef = useRef<HTMLElement>(null);
   const [lastScan, setLastScan] = useState(now());
   const [countdown, setCountdown] = useState(SCAN_SECONDS);
@@ -305,6 +329,15 @@ export default function App({ initial, origin }: { initial: RadarData; origin: D
   }
 
   function serverFailed(what: string, err: unknown) {
+    if (err instanceof ApiError && err.status === 401) {
+      addLog({ actor: 'system', text: `${what}: sign in first (top right).` });
+      setSignInOpen(true);
+      return;
+    }
+    if (err instanceof ApiError && err.status === 403 && !err.message.includes('DEMO_WRITES')) {
+      addLog({ actor: 'system', text: `${what} not allowed: ${err.message}` });
+      return;
+    }
     if (err instanceof ApiError && err.status === 403) {
       setServerReadOnly(true);
       addLog({ actor: 'system', text: 'This server has demo changes turned off. The watcher still runs on its schedule.' });
@@ -351,6 +384,7 @@ export default function App({ initial, origin }: { initial: RadarData; origin: D
         setFixNotes(notes);
       })
       .catch((err) => serverFailed('Loading alerts', err));
+    server.me().then(setMe, () => {});
     server.claudeBudget().then(setClaudeBudget, () => setClaudeBudget(null));
     server.models().then((list) => setEffortModel(list.find((m) => m.name === 'effort' && m.promoted)), () => {});
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
@@ -379,6 +413,7 @@ export default function App({ initial, origin }: { initial: RadarData; origin: D
         status: impact.level === 1 ? 'logged' : 'open',
         detectedAt: now(),
         latencySec: latency,
+        requests: [],
       };
       created.push(alert);
       for (const p of pending) appliedUpdates[p.actionId] = alert.id;
@@ -406,10 +441,30 @@ export default function App({ initial, origin }: { initial: RadarData; origin: D
     return () => clearInterval(timer);
   }, []);
 
+  // ---- Signing in (demo) -------------------------------------------------
+  function signInAs(p: Person | null) {
+    setSignInOpen(false);
+    if (serverMode) {
+      (p ? server.signIn(p.id) : server.signOut().then(() => null))
+        .then((who) => setMe(who))
+        .catch((err) => serverFailed('Signing in', err));
+      return;
+    }
+    setMe(p);
+    rememberPerson(p);
+  }
+
+  /** Offline the page is the only guard, so its handlers check the same rules as the buttons. */
+  function allowed(permit: Permit, what: string): boolean {
+    if (!permit.ok) addLog({ actor: 'system', text: `${what} not allowed: ${permit.why}` });
+    return permit.ok;
+  }
+
   // ---- Simulated team changes (demo) -------------------------------------
   function makeUpstreamChange(actionId: string) {
     const action = UPSTREAM_ACTIONS.find((a) => a.id === actionId)!;
     const said = `${action.team}: ${action.label}. (Simulated: the teams that read it are not told.)`;
+    if (!serverMode && !allowed(ownerOnly(me, action.team, 'change its tables'), 'Change')) return;
     if (serverMode) {
       server
         .makeUpstreamChange(actionId)
@@ -426,7 +481,7 @@ export default function App({ initial, origin }: { initial: RadarData; origin: D
     setSources(next);
     if (changedId) pendingRef.current.push({ actionId, sourceId: changedId, at: Date.now() });
     setApplied((a) => ({ ...a, [actionId]: { at: now() } }));
-    addLog({ actor: 'upstream', text: said });
+    addLog({ actor: 'upstream', person: meLabel, text: said });
   }
 
   // ---- Ideas and decisions ----------------------------------------------
@@ -456,7 +511,7 @@ export default function App({ initial, origin }: { initial: RadarData; origin: D
     const next = ideaList.find((i) => i.id === id)!;
     const ev = evaluateIdea(next, initial.history, sources, confirmed[id] ?? []);
     addLog(
-      { actor: 'you', via: 'radar', text: `Submitted idea: ${next.title}` },
+      { actor: 'you', via: 'radar', person: meLabel, text: `Submitted idea: ${next.title}` },
       {
         actor: 'agent',
         text: `Compared with ${initial.history.length} past projects (${ev.similar.length} similar). Drafted ${next.tickets.length} tickets from Idea to Prod. Recommendation: ${REC_WORD[ev.recommendation]}.`,
@@ -490,6 +545,7 @@ export default function App({ initial, origin }: { initial: RadarData; origin: D
 
   function toggleAssumption(index: number) {
     if (!idea) return;
+    if (!serverMode && !allowed(productOnly(me, 'confirm assumptions'), 'Confirming')) return;
     const next = [...(confirmed[idea.id] ?? [])];
     next[index] = !next[index];
     setConfirmed({ ...confirmed, [idea.id]: next });
@@ -505,11 +561,12 @@ export default function App({ initial, origin }: { initial: RadarData; origin: D
         });
       return;
     }
-    addLog({ actor: 'you', via: 'radar', text: `${next[index] ? 'Marked confirmed' : 'Reopened'} (${a.owner}): ${a.text}` });
+    addLog({ actor: 'you', via: 'radar', person: meLabel, text: `${next[index] ? 'Marked confirmed' : 'Reopened'} (${a.owner}): ${a.text}` });
   }
 
   function decide(d: Decision, rec: Recommendation) {
     if (!idea) return;
+    if (!serverMode && !allowed(productOnly(me, 'decide on ideas'), 'Decision')) return;
     if (serverMode) {
       server
         .decide(idea.id, d)
@@ -524,7 +581,7 @@ export default function App({ initial, origin }: { initial: RadarData; origin: D
     }
     setDecisions({ ...decisions, [idea.id]: d });
     const against = rec !== d && rec !== 'insufficient' ? ` (recommendation was ${REC_WORD[rec]})` : '';
-    addLog({ actor: 'you', via: 'radar', text: `Decision on "${idea.title}": ${DECISION_WORD[d]}${against}` });
+    addLog({ actor: 'you', via: 'radar', person: meLabel, text: `Decision on "${idea.title}": ${DECISION_WORD[d]}${against}` });
     if (d === 'go') {
       setTickets((prev) => [...prev, ...idea.tickets.map((t) => ({ ...t, status: t.area === 'Idea' ? ('done' as const) : ('todo' as const) }))]);
       addLog({ actor: 'agent', text: `Published ${idea.tickets.length} tickets with implementation suggestions. No code was changed.` });
@@ -540,6 +597,8 @@ export default function App({ initial, origin }: { initial: RadarData; origin: D
   function resolveAlert(alertId: number, action: 'approve' | 'hold', via: 'radar' | 'slack') {
     const alert = alerts.find((a) => a.id === alertId);
     if (!alert) return;
+    const affected = affectedTeams([...alert.direct, ...alert.downstream], tickets);
+    if (!serverMode && !allowed(affectedOnly(me, affected, 'approve or hold this fix'), action === 'approve' ? 'Approve' : 'Hold')) return;
     if (serverMode) {
       // The in-page Slack card is a preview; on the server this is recorded as the radar.
       server
@@ -552,13 +611,15 @@ export default function App({ initial, origin }: { initial: RadarData; origin: D
         .catch((err) => serverFailed(action === 'approve' ? 'Approve' : 'Hold', err));
       return;
     }
-    setAlerts((all) => all.map((a) => (a.id === alertId ? { ...a, status: action === 'approve' ? 'approved' : 'held' } : a)));
+    setAlerts((all) =>
+      all.map((a) => (a.id === alertId ? { ...a, status: action === 'approve' ? 'approved' : 'held', resolvedBy: meLabel } : a)),
+    );
     afterResolve(alert, action, via);
   }
 
   function afterResolve(alert: Alert, action: 'approve' | 'hold', via: 'radar' | 'slack') {
     if (action === 'hold') {
-      if (!serverMode) addLog({ actor: 'you', via, text: `Held: ${alert.change.summary}. Stays open; reminder in 24 hours. Nothing is approved by default.` });
+      if (!serverMode) addLog({ actor: 'you', via, person: meLabel, text: `Held: ${alert.change.summary}. Stays open; reminder in 24 hours. Nothing is approved by default.` });
       return;
     }
     setFixNotes((notes) => {
@@ -568,9 +629,75 @@ export default function App({ initial, origin }: { initial: RadarData; origin: D
     });
     if (!serverMode)
       addLog(
-      { actor: 'you', via, text: `Approved the fix for ${alert.direct.join(', ')}.` },
+      { actor: 'you', via, person: meLabel, text: `Approved the fix for ${alert.direct.join(', ')}.` },
       { actor: 'agent', text: `Updated the suggestions on ${alert.direct.join(', ')}. No code was changed.` },
     );
+  }
+
+  // ---- Asking the owner, proposing a fix ---------------------------------
+  function ownerOf(alert: Alert) {
+    return sources.find((s) => s.id === alert.change.sourceId)?.owner ?? '';
+  }
+
+  function askOwner(alertId: number, kind: AlertRequest['kind'], text: string): Promise<void> {
+    const alert = alerts.find((a) => a.id === alertId)!;
+    const owner = ownerOf(alert);
+    if (serverMode)
+      return server.ask(alertId, kind, text).then((stored) => {
+        setAlerts((all) => all.map((a) => (a.id === alertId ? fromServer(stored) : a)));
+        refreshLog();
+      });
+    const permit = kind === 'question' ? notOwner(me, owner) : affectedOnly(me, affectedTeams([...alert.direct, ...alert.downstream], tickets), 'propose a fix');
+    if (!permit.ok) return Promise.reject(new Error(permit.why));
+    const request: AlertRequest = {
+      id: alert.requests.length + 1,
+      kind,
+      text: text.trim(),
+      by: meLabel!,
+      team: me!.team,
+      at: new Date().toISOString(),
+      status: 'open',
+    };
+    setAlerts((all) => all.map((a) => (a.id === alertId ? { ...a, requests: [...a.requests, request] } : a)));
+    addLog(
+      { actor: 'you', via: 'radar', person: meLabel, text: `${kind === 'question' ? 'Asked' : 'Proposed a fix to'} the ${owner} about ${alert.change.summary}: “${request.text}”` },
+      { actor: 'system', via: 'slack', text: `Sent to the ${owner}’s Slack channel.` },
+    );
+    return Promise.resolve();
+  }
+
+  function replyToRequest(alertId: number, requestId: number, decision: 'answer' | 'approve' | 'reject', text: string): Promise<void> {
+    const alert = alerts.find((a) => a.id === alertId)!;
+    if (serverMode)
+      return server.reply(alertId, requestId, decision, text).then((stored) => {
+        const updated = fromServer(stored);
+        setAlerts((all) => all.map((a) => (a.id === alertId ? updated : a)));
+        if (decision === 'approve') afterResolve(updated, 'approve', 'radar');
+        refreshLog();
+      });
+    const permit = ownerOnly(me, ownerOf(alert), 'answer requests about this table');
+    if (!permit.ok) return Promise.reject(new Error(permit.why));
+    const request = alert.requests.find((r) => r.id === requestId)!;
+    const status = decision === 'answer' ? 'answered' : decision === 'approve' ? 'approved' : 'rejected';
+    const replied: AlertRequest = { ...request, status, reply: { by: meLabel!, text: text.trim(), at: new Date().toISOString() } };
+    const next: Alert = {
+      ...alert,
+      requests: alert.requests.map((r) => (r.id === requestId ? replied : r)),
+      ...(decision === 'approve' ? { status: 'approved' as const, fix: request.text, resolvedBy: meLabel } : {}),
+    };
+    setAlerts((all) => all.map((a) => (a.id === alertId ? next : a)));
+    const verb = decision === 'answer' ? 'Answered' : decision === 'approve' ? 'Approved' : 'Rejected';
+    addLog({
+      actor: 'you',
+      via: 'radar',
+      person: meLabel,
+      text: `${verb} ${request.by}’s ${request.kind === 'question' ? 'question' : 'proposed fix'}${text.trim() ? `: “${text.trim()}”` : '.'}`,
+    });
+    if (decision === 'approve') {
+      setFixNotes((notes) => ({ ...notes, ...Object.fromEntries(alert.direct.map((id) => [id, request.text])) }));
+      addLog({ actor: 'agent', text: `Updated the suggestions on ${alert.direct.join(', ')} with the approved fix. No code was changed.` });
+    }
+    return Promise.resolve();
   }
 
   function reset() {
@@ -642,8 +769,18 @@ export default function App({ initial, origin }: { initial: RadarData; origin: D
           <button className="ghost" onClick={reset}>
             Reset demo
           </button>
+          <button className={`signed-in ${me ? '' : 'primary'}`} onClick={() => setSignInOpen(true)} title="Demo sign-in: pick who you are">
+            {me ? (
+              <>
+                <b>{me.name}</b> · {me.teamName}
+              </>
+            ) : (
+              'Sign in'
+            )}
+          </button>
         </div>
       </header>
+      {signInOpen && <SignInDialog me={me} onPick={signInAs} onClose={() => setSignInOpen(false)} />}
 
       <main ref={mainRef} style={{ '--split': `${splitPct}%` } as CSSProperties}>
         <section className="radar-panel">
@@ -730,7 +867,11 @@ export default function App({ initial, origin }: { initial: RadarData; origin: D
                 ))}
               </div>
               {serverMode && !serverReadOnly ? (
-                <NewIdeaForm onSubmit={submitIdea} knownTags={[...new Set(initial.history.flatMap((h) => h.tags))].sort()} />
+                <NewIdeaForm
+                  onSubmit={submitIdea}
+                  knownTags={[...new Set(initial.history.flatMap((h) => h.tags))].sort()}
+                  permit={productOnly(me, 'submit ideas')}
+                />
               ) : (
                 <p className="fineprint">Submitting your own idea needs the backend (see the README).</p>
               )}
@@ -747,6 +888,7 @@ export default function App({ initial, origin }: { initial: RadarData; origin: D
                   effort={serverMode ? efforts[idea.id] : undefined}
                   effortModel={effortModel}
                   claude={serverMode && !serverReadOnly && claudeBudget ? { budget: claudeBudget, onDraft: draftWithClaude } : undefined}
+                  permit={productOnly(me, 'decide on ideas, confirm assumptions or draft tickets')}
                 />
               )}
               {idea && ideaExpanded && (
@@ -762,6 +904,7 @@ export default function App({ initial, origin }: { initial: RadarData; origin: D
                   effort={serverMode ? efforts[idea.id] : undefined}
                   effortModel={effortModel}
                   claude={serverMode && !serverReadOnly && claudeBudget ? { budget: claudeBudget, onDraft: draftWithClaude } : undefined}
+                  permit={productOnly(me, 'decide on ideas, confirm assumptions or draft tickets')}
                 />
                 </Modal>
               )}
@@ -773,7 +916,15 @@ export default function App({ initial, origin }: { initial: RadarData; origin: D
           )}
 
           {tab === 'simulate' && (
-            <SimulateView sources={sources} applied={applied} alerts={alerts} onChange={makeUpstreamChange} onOpenAlerts={() => setTab('alerts')} />
+            <SimulateView
+              sources={sources}
+              applied={applied}
+              alerts={alerts}
+              onChange={makeUpstreamChange}
+              onOpenAlerts={() => setTab('alerts')}
+              me={me}
+              onSignInAs={signInAs}
+            />
           )}
 
           {tab === 'alerts' && (
@@ -782,6 +933,10 @@ export default function App({ initial, origin }: { initial: RadarData; origin: D
               tickets={tickets}
               sources={sources}
               onResolve={resolveAlert}
+              me={me}
+              onSignInAs={signInAs}
+              onAsk={askOwner}
+              onReply={replyToRequest}
               shownId={shownAlertId}
               onShow={(id) => setShownAlertId((cur) => (cur === id ? null : id))}
             />
@@ -933,12 +1088,16 @@ function SimulateView({
   alerts,
   onChange,
   onOpenAlerts,
+  me,
+  onSignInAs,
 }: {
   sources: Source[];
   applied: Record<string, { at: string; alertId?: number }>;
   alerts: Alert[];
   onChange: (actionId: string) => void;
   onOpenAlerts: () => void;
+  me: Person | null;
+  onSignInAs: (p: Person) => void;
 }) {
   // One section per team that owns something or has a change to make.
   const teams = [...new Set([...sources.map((src) => src.owner), ...UPSTREAM_ACTIONS.map((a) => a.team)])].filter((team) =>
@@ -958,12 +1117,26 @@ function SimulateView({
             Here you play one team at a time and make a change <b>without telling anyone</b>. Then watch which tickets are hit directly (red),
             which come after them (yellow), and which alert or Slack message it triggers.
           </li>
+          <li>
+            Only the team that owns a table can change it: sign in as someone on that team (each section has a button for it).
+          </li>
         </ul>
       </div>
-      {teams.map((team) => (
+      {teams.map((team) => {
+        const permit = ownerOnly(me, team, 'change its tables');
+        const member = PEOPLE.find((p) => p.team === teamOfOwner(team));
+        return (
         <section key={team} className="team-block">
           <h3 className="team-name">{team}</h3>
           <p className="muted small">Owns {sources.filter((src) => src.owner === team).map((src) => src.name).join(', ') || 'nothing in the catalog'}</p>
+          {!permit.ok && member && (
+            <p className="permit-note">
+              {me ? `You are on ${me.teamName}; only the ${team} can change these.` : 'Sign in to make changes.'}{' '}
+              <button className="link" onClick={() => onSignInAs(member)}>
+                Sign in as {member.name} ({member.teamName})
+              </button>
+            </p>
+          )}
           <div className="actions">
             {UPSTREAM_ACTIONS.filter((a) => a.team === team).map((a) => {
               const state = applied[a.id];
@@ -972,7 +1145,12 @@ function SimulateView({
                 <div key={a.id} className="card action">
                   <div className="decision-head">
                     <strong>{a.label}</strong>
-                    <button className={state ? '' : 'primary'} disabled={!!state} onClick={() => onChange(a.id)}>
+                    <button
+                      className={state ? '' : 'primary'}
+                      disabled={!!state || !permit.ok}
+                      title={state ? undefined : permit.why}
+                      onClick={() => onChange(a.id)}
+                    >
                       {state ? 'Changed' : 'Make change'}
                     </button>
                   </div>
@@ -984,11 +1162,9 @@ function SimulateView({
                         <>
                           Watcher found it at {alert.detectedAt}
                           {alert.latencySec !== null ? ` (${alert.latencySec}s later)` : ''}: {LEVEL_WORD[alert.level]}.{' '}
-                          {alert.level > 1 && (
-                            <button className="link" onClick={onOpenAlerts}>
-                              View alert
-                            </button>
-                          )}
+                          <button className="link" onClick={onOpenAlerts}>
+                            View alert
+                          </button>
                         </>
                       ) : (
                         <span className="waiting">Waiting for the next scan…</span>
@@ -1000,7 +1176,8 @@ function SimulateView({
             })}
           </div>
         </section>
-      ))}
+        );
+      })}
 
       <h3>What the watcher sees now</h3>
       <table className="tickets">
@@ -1034,6 +1211,156 @@ interface AlertProps {
   /** Single the alert out on the map (the same id again turns it off). */
   onShow: (id: number) => void;
   shownId: number | null;
+  me: Person | null;
+  onSignInAs: (p: Person) => void;
+  onAsk: (id: number, kind: AlertRequest['kind'], text: string) => Promise<void>;
+  onReply: (id: number, requestId: number, decision: 'answer' | 'approve' | 'reject', text: string) => Promise<void>;
+}
+
+/** A first draft of the question, so asking is one click. */
+function defaultQuestion(a: Alert): string {
+  const c = a.change;
+  switch (c.kind) {
+    case 'column_dropped':
+      return `What replaces ${c.column}? Until we know, the tickets that read it can't be built as written.`;
+    case 'column_renamed':
+      return `Is ${c.newColumn} the same data as ${c.column}, and can the old name stay as an alias for a while?`;
+    case 'moved':
+      return 'Is the new location the source of truth now, and when does the old copy stop?';
+    case 'stale':
+      return 'When will this update again?';
+    default:
+      return 'Anything we should know about this change?';
+  }
+}
+
+const REQUEST_STATUS: Record<AlertRequest['status'], string> = {
+  open: 'Waiting for the owner',
+  answered: 'Answered',
+  approved: 'Approved by the owner',
+  rejected: 'Rejected by the owner',
+};
+
+/** Questions and fix proposals between the affected teams and the table's owner. */
+function OwnerThread({ a, owner, me, affected, onAsk, onReply, onSignInAs }: {
+  a: Alert;
+  owner: string;
+  me: Person | null;
+  affected: string[];
+  onAsk: AlertProps['onAsk'];
+  onReply: AlertProps['onReply'];
+  onSignInAs: (p: Person) => void;
+}) {
+  const [draft, setDraft] = useState(() => defaultQuestion(a));
+  const [answer, setAnswer] = useState<Record<number, string>>({});
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const isOwner = !!me && me.team === teamOfOwner(owner);
+  const ask = notOwner(me, owner);
+  const propose = affectedOnly(me, affected, 'propose a fix');
+  const ownerPerson = PEOPLE.find((p) => p.team === teamOfOwner(owner));
+
+  function run(job: Promise<void>, after?: () => void) {
+    setBusy(true);
+    setError(null);
+    job
+      .then(after)
+      .catch((err) => setError(err instanceof Error ? err.message : String(err)))
+      .finally(() => setBusy(false));
+  }
+
+  return (
+    <div className="owner-thread">
+      <h3>Talk to the {owner}</h3>
+      {a.requests.length === 0 && <p className="muted small">Nothing asked yet.</p>}
+      <ul className="requests">
+        {a.requests.map((r) => (
+          <li key={r.id} className={`request ${r.status}`}>
+            <div className="request-head">
+              <span className={`kind kind-${r.kind}`}>{r.kind === 'question' ? 'Question' : 'Proposed fix'}</span>
+              <span className="muted small">
+                {r.by} · {timeOf(r.at)}
+              </span>
+              <span className={`request-status ${r.status}`}>{REQUEST_STATUS[r.status]}</span>
+            </div>
+            <p>{r.text}</p>
+            {r.reply && (
+              <p className="reply">
+                <b>{r.reply.by}:</b> {r.reply.text || (r.status === 'approved' ? 'Approved.' : 'Rejected.')}
+              </p>
+            )}
+            {r.status === 'open' && isOwner && (
+              <div className="reply-form">
+                <textarea
+                  rows={2}
+                  value={answer[r.id] ?? ''}
+                  placeholder={r.kind === 'question' ? 'Your answer' : 'A note (optional)'}
+                  onChange={(e) => setAnswer({ ...answer, [r.id]: e.target.value })}
+                />
+                <div className="buttons">
+                  {r.kind === 'question' ? (
+                    <button className="primary" disabled={busy || !(answer[r.id] ?? '').trim()} onClick={() => run(onReply(a.id, r.id, 'answer', answer[r.id] ?? ''))}>
+                      Answer
+                    </button>
+                  ) : (
+                    <>
+                      <button
+                        className="primary"
+                        disabled={busy || a.status === 'approved'}
+                        title="Makes this the fix and writes it into the affected tickets' suggestions"
+                        onClick={() => run(onReply(a.id, r.id, 'approve', answer[r.id] ?? ''))}
+                      >
+                        Approve this fix
+                      </button>
+                      <button disabled={busy} onClick={() => run(onReply(a.id, r.id, 'reject', answer[r.id] ?? ''))}>
+                        Reject
+                      </button>
+                    </>
+                  )}
+                </div>
+              </div>
+            )}
+            {r.status === 'open' && !isOwner && <p className="fineprint">Only the {owner} can answer.</p>}
+          </li>
+        ))}
+      </ul>
+
+      {a.status !== 'approved' && !isOwner && (
+        <div className="ask-form">
+          <textarea rows={2} value={draft} onChange={(e) => setDraft(e.target.value)} disabled={!ask.ok} aria-label={`Message to the ${owner}`} />
+          <div className="buttons">
+            <button
+              className="primary"
+              disabled={busy || !ask.ok || !draft.trim()}
+              title={ask.why ?? `Sends a question to the ${owner}`}
+              onClick={() => run(onAsk(a.id, 'question', draft), () => setDraft(''))}
+            >
+              Ask the {owner}
+            </button>
+            <button
+              disabled={busy || !propose.ok || !draft.trim()}
+              title={propose.why ?? `The ${owner} approves or rejects it; approved, it becomes the fix`}
+              onClick={() => run(onAsk(a.id, 'proposal', draft), () => setDraft(''))}
+            >
+              Propose as the fix
+            </button>
+          </div>
+          {!me && <p className="fineprint">Sign in to ask the owner or propose a fix.</p>}
+          {me && !propose.ok && <p className="fineprint">{propose.why} You can still ask a question.</p>}
+        </div>
+      )}
+      {isOwner && a.requests.every((r) => r.status !== 'open') && <p className="fineprint">You own this table: questions and proposals from the affected teams show up here.</p>}
+      {!isOwner && ownerPerson && a.requests.some((r) => r.status === 'open') && (
+        <p className="fineprint">
+          To answer as the owner:{' '}
+          <button className="link" onClick={() => onSignInAs(ownerPerson)}>
+            sign in as {ownerPerson.name} ({ownerPerson.teamName})
+          </button>
+        </p>
+      )}
+      {error && <p className="form-error">{error}</p>}
+    </div>
+  );
 }
 
 function AlertsView({ alerts, ...props }: AlertProps & { alerts: Alert[] }) {
@@ -1057,15 +1384,30 @@ function AlertsView({ alerts, ...props }: AlertProps & { alerts: Alert[] }) {
   );
 }
 
-function AlertCard({ a, tickets, sources, onResolve, onShow, shownId, onExpand }: AlertProps & { a: Alert; onExpand?: () => void }) {
+function AlertCard({
+  a,
+  tickets,
+  sources,
+  onResolve,
+  onShow,
+  shownId,
+  onExpand,
+  me,
+  onSignInAs,
+  onAsk,
+  onReply,
+}: AlertProps & { a: Alert; onExpand?: () => void }) {
   const ticket = (id: string) => tickets.find((t) => t.id === id);
   const source = sources.find((s) => s.id === a.change.sourceId)!;
+  const affected = affectedTeams([...a.direct, ...a.downstream], tickets);
+  const decide = affectedOnly(me, affected, 'approve or hold this fix');
+  const affectedPerson = PEOPLE.find((p) => affected.includes(p.team));
   const steps: { label: string; state: 'done' | 'wait' | 'none' }[] = [
     { label: 'Detected', state: 'done' },
     { label: 'Impact traced', state: 'done' },
     { label: a.level === 3 ? 'Slack sent' : a.level === 2 ? 'Added to digest' : 'Logged', state: 'done' },
     {
-      label: a.level === 1 ? 'No action' : a.status === 'approved' ? 'Approved' : a.status === 'held' ? 'On hold' : 'Waiting for you',
+      label: a.level === 1 ? 'No action' : a.status === 'approved' ? 'Approved' : a.status === 'held' ? 'On hold' : 'Waiting for the affected teams',
       state: a.level === 1 || a.status === 'approved' ? 'done' : a.status === 'held' ? 'wait' : 'wait',
     },
   ];
@@ -1139,16 +1481,30 @@ function AlertCard({ a, tickets, sources, onResolve, onShow, shownId, onExpand }
         <>
           {a.status === 'held' && <div className="decided decided-validate">On hold — reminder in 24 hours</div>}
           <div className="buttons two">
-            <button className="primary" onClick={() => onResolve(a.id, 'approve', 'radar')}>
+            <button className="primary" onClick={() => onResolve(a.id, 'approve', 'radar')} disabled={!decide.ok} title={decide.why}>
               Approve fix
             </button>
-            <button onClick={() => onResolve(a.id, 'hold', 'radar')} disabled={a.status === 'held'}>
+            <button onClick={() => onResolve(a.id, 'hold', 'radar')} disabled={a.status === 'held' || !decide.ok} title={decide.why}>
               Hold
             </button>
           </div>
+          {!decide.ok && (
+            <p className="permit-note">
+              {decide.why}{' '}
+              {affectedPerson && (
+                <button className="link" onClick={() => onSignInAs(affectedPerson)}>
+                  Sign in as {affectedPerson.name} ({affectedPerson.teamName})
+                </button>
+              )}
+            </p>
+          )}
         </>
       )}
-      {a.status === 'approved' && <div className="decided decided-go">Approved — suggestions updated</div>}
+      {a.status === 'approved' && (
+        <div className="decided decided-go">Approved{a.resolvedBy ? ` by ${a.resolvedBy}` : ''} — suggestions updated</div>
+      )}
+
+      <OwnerThread a={a} owner={source.owner} me={me} affected={affected} onAsk={onAsk} onReply={onReply} onSignInAs={onSignInAs} />
 
       {a.level === 3 && (
         <details>
@@ -1164,10 +1520,10 @@ function AlertCard({ a, tickets, sources, onResolve, onShow, shownId, onExpand }
               Suggested: {a.fix}
             </p>
             <div className="slack-buttons">
-              <button disabled={a.status === 'approved'} onClick={() => onResolve(a.id, 'approve', 'slack')}>
+              <button disabled={a.status === 'approved' || !decide.ok} title={decide.why} onClick={() => onResolve(a.id, 'approve', 'slack')}>
                 Approve
               </button>
-              <button disabled={a.status !== 'open'} onClick={() => onResolve(a.id, 'hold', 'slack')}>
+              <button disabled={a.status !== 'open' || !decide.ok} title={decide.why} onClick={() => onResolve(a.id, 'hold', 'slack')}>
                 Hold
               </button>
               <button disabled>Open radar</button>
@@ -1288,12 +1644,49 @@ function DetailsView({
   return <p className="muted">Click a ticket or a table on the radar, or a row in the Tickets tab, to see its details.</p>;
 }
 
+/** Demo sign-in: pick a fictional person. Production replaces this with the company's SSO. */
+function SignInDialog({ me, onPick, onClose }: { me: Person | null; onPick: (p: Person | null) => void; onClose: () => void }) {
+  return (
+    <Modal title="Sign in" onClose={onClose}>
+      <div className="card sign-in">
+        <h2>Who are you?</h2>
+        <p className="muted">
+          Demo sign-in: pick anyone. Everyone sees the same pages; your team decides which buttons work. In a real company you sign in with your
+          company account and your team comes from it.
+        </p>
+        {TEAM_LIST.map((team) => (
+          <section key={team.key} className="sign-in-team">
+            <h3>
+              {team.name} <span className="muted small">· {team.does}</span>
+            </h3>
+            <div className="people">
+              {PEOPLE.filter((p) => p.team === team.key).map((p) => (
+                <button key={p.id} className={me?.id === p.id ? 'active' : ''} onClick={() => onPick(p)}>
+                  <b>{p.name}</b>
+                  <span className="muted small">{p.role}</span>
+                </button>
+              ))}
+            </div>
+          </section>
+        ))}
+        {me && (
+          <button className="ghost" onClick={() => onPick(null)}>
+            Sign out
+          </button>
+        )}
+      </div>
+    </Modal>
+  );
+}
+
 function NewIdeaForm({
   onSubmit,
   knownTags,
+  permit,
 }: {
   onSubmit: (form: { title: string; pitch: string; tags: string[] }) => Promise<void>;
   knownTags: string[];
+  permit: Permit;
 }) {
   const [open, setOpen] = useState(false);
   const [title, setTitle] = useState('');
@@ -1304,7 +1697,7 @@ function NewIdeaForm({
 
   if (!open) {
     return (
-      <button className="ghost new-idea-toggle" onClick={() => setOpen(true)}>
+      <button className="ghost new-idea-toggle" onClick={() => setOpen(true)} disabled={!permit.ok} title={permit.why}>
         + Submit your own idea
       </button>
     );

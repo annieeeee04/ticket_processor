@@ -1,3 +1,4 @@
+import type { Person } from './access';
 import type { Idea, RadarData, Source } from './data';
 import { DEMO } from './demoData';
 import type { Change, Level } from './watcher';
@@ -17,6 +18,19 @@ export interface ServerAlert {
   latencySec?: number;
   resolvedBy?: string;
   resolvedVia?: 'radar' | 'slack';
+  requests: AlertRequest[];
+}
+
+/** A question to a table's owner, or a fix proposed for the owner to approve. */
+export interface AlertRequest {
+  id: number;
+  kind: 'question' | 'proposal';
+  text: string;
+  by: string; // "Raj Patel (Data Pipeline)"
+  team: string;
+  at: string;
+  status: 'open' | 'answered' | 'approved' | 'rejected';
+  reply?: { by: string; text: string; at: string };
 }
 
 /** A simulated upstream change and whether it was made (GET /api/sim/upstream). */
@@ -35,7 +49,7 @@ export class ApiError extends Error {
   }
 }
 
-async function call<T>(method: 'GET' | 'POST' | 'PUT', path: string, body?: unknown, timeoutMs = 10000): Promise<T> {
+async function call<T>(method: 'GET' | 'POST' | 'PUT' | 'DELETE', path: string, body?: unknown, timeoutMs = 10000): Promise<T> {
   const res = await fetch(path, {
     method,
     headers: { Accept: 'application/json', ...(body ? { 'Content-Type': 'application/json' } : {}) },
@@ -128,6 +142,7 @@ export interface ServerEvent {
   via?: 'radar' | 'slack';
   kind: string;
   text: string;
+  person?: string;
 }
 
 /** The server-side watcher, ideas and log. Used when the page loaded its data from the API. */
@@ -157,6 +172,14 @@ export const server = {
   makeUpstreamChange: (id: string) => call<ServerUpstreamAction[]>('POST', `/api/sim/upstream/${id}`),
   resolve: (id: number, action: 'approve' | 'hold') => call<ServerAlert>('POST', `/api/alerts/${id}/resolve`, { action }),
   reset: () => call<void>('POST', '/api/sim/reset'),
+  ask: (id: number, kind: AlertRequest['kind'], text: string) =>
+    call<ServerAlert>('POST', `/api/alerts/${id}/requests`, { kind, text }),
+  reply: (id: number, requestId: number, decision: 'answer' | 'approve' | 'reject', text: string) =>
+    call<ServerAlert>('POST', `/api/alerts/${id}/requests/${requestId}/reply`, { decision, text }),
+  /** Who is signed in (demo sign-in; production uses the company's SSO). */
+  me: () => call<{ me?: Person }>('GET', '/api/people').then((r) => r.me ?? null),
+  signIn: (personId: string) => call<Person>('POST', '/api/session', { personId }),
+  signOut: () => call<void>('DELETE', '/api/session'),
 };
 
 /**

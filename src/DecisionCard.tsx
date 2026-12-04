@@ -1,3 +1,4 @@
+import type { Permit } from './access';
 import { useState } from 'react';
 import type { ClaudeBudget, ServerEffort, ServerModel } from './api';
 import { AREA_SHORT, type HistoricalProject, type Idea, type Source } from './data';
@@ -21,10 +22,24 @@ interface Props {
   onExpand?: () => void;
   /** Only with the backend: Claude drafts the build tickets. */
   claude?: { budget: ClaudeBudget; onDraft: () => Promise<void> };
+  /** Whether the signed-in person may decide, confirm assumptions and draft (Product only). */
+  permit?: Permit;
 }
 
 /** "Drafted by …" and the button to (re)draft with Claude, with this month's spend. */
-function ClaudeDraft({ idea, budget, onDraft, locked }: { idea: Idea; budget: ClaudeBudget; onDraft: () => Promise<void>; locked: boolean }) {
+function ClaudeDraft({
+  idea,
+  budget,
+  onDraft,
+  locked,
+  permit,
+}: {
+  idea: Idea;
+  budget: ClaudeBudget;
+  onDraft: () => Promise<void>;
+  locked: boolean;
+  permit: Permit;
+}) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const overBudget = budget.spentUsd >= budget.capUsd;
@@ -34,7 +49,9 @@ function ClaudeDraft({ idea, budget, onDraft, locked }: { idea: Idea; budget: Cl
       ? 'This month’s Claude budget is used up.'
       : locked
         ? 'The decision is final; the tickets can no longer change.'
-        : null;
+        : permit.ok
+          ? null
+          : (permit.why ?? null);
 
   function run() {
     setBusy(true);
@@ -159,7 +176,20 @@ function ModelAccuracy({ model }: { model: ServerModel }) {
   );
 }
 
-export function DecisionCard({ idea, history, sources, confirmed, decision, onToggleAssumption, onDecide, claude, effort, effortModel, onExpand }: Props) {
+export function DecisionCard({
+  idea,
+  history,
+  sources,
+  confirmed,
+  decision,
+  onToggleAssumption,
+  onDecide,
+  claude,
+  effort,
+  effortModel,
+  onExpand,
+  permit = { ok: true },
+}: Props) {
   const ev = evaluateIdea(idea, history, sources, confirmed, effort);
   const ticketDays = new Map(effort?.tickets.map((t) => [t.id, t]));
   const finished = decision === 'go' || decision === 'pass';
@@ -261,7 +291,13 @@ export function DecisionCard({ idea, history, sources, confirmed, decision, onTo
             {idea.assumptions.map((a, i) => (
               <li key={a.text}>
                 <label>
-                  <input type="checkbox" checked={!!confirmed[i]} disabled={finished} onChange={() => onToggleAssumption(i)} />
+                  <input
+                    type="checkbox"
+                    checked={!!confirmed[i]}
+                    disabled={finished || !permit.ok}
+                    title={permit.ok ? undefined : permit.why}
+                    onChange={() => onToggleAssumption(i)}
+                  />
                   <span>{a.text}</span>
                 </label>
                 <span className={`owner ${confirmed[i] ? 'ok' : ''}`}>{confirmed[i] ? `Confirmed by ${a.owner}` : `${a.owner} to confirm`}</span>
@@ -282,13 +318,16 @@ export function DecisionCard({ idea, history, sources, confirmed, decision, onTo
                 key={d}
                 className={ev.recommendation === d ? 'primary' : ''}
                 onClick={() => onDecide(d, ev.recommendation)}
-                title={DECISION_HELP[d]}
+                disabled={!permit.ok}
+                title={permit.ok ? DECISION_HELP[d] : permit.why}
               >
                 {d === 'go' ? 'Go' : d === 'validate' ? 'Validate first' : 'Pass'}
               </button>
             ))}
           </div>
-          <p className="fineprint center">The highlighted button is the recommendation. You decide.</p>
+          <p className="fineprint center">
+            {permit.ok ? 'The highlighted button is the recommendation. You decide.' : `The highlighted button is the recommendation. ${permit.why}`}
+          </p>
         </>
       )}
 
@@ -298,7 +337,7 @@ export function DecisionCard({ idea, history, sources, confirmed, decision, onTo
         <summary>
           The plan: {ticketCount} ticket{ticketCount === 1 ? '' : 's'} from Idea to Prod
         </summary>
-        {claude && <ClaudeDraft key={idea.id} idea={idea} budget={claude.budget} onDraft={claude.onDraft} locked={finished} />}
+        {claude && <ClaudeDraft key={idea.id} idea={idea} budget={claude.budget} onDraft={claude.onDraft} locked={finished} permit={permit} />}
         <table className="evidence">
           <thead>
             <tr>

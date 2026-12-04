@@ -15,6 +15,7 @@ from app import slack
 from app.config import REPO_ROOT, settings
 from app.seed import load_seed, seed
 from app.tables import sources, tickets
+from tests.conftest import change, sign_in
 
 CASES = {
     c["action"]: c["changes"] for c in json.loads((REPO_ROOT / "seed" / "watcher-cases.json").read_text())
@@ -49,7 +50,7 @@ def test_no_change_no_alert(demo: TestClient):
 
 
 def test_column_rename_is_found_and_traced(demo: TestClient):
-    assert demo.post("/api/sim/upstream/rename-amount").status_code == 200
+    assert change(demo, "rename-amount").status_code == 200
     found = scan(demo)
     assert len(found) == 1
     alert = found[0]
@@ -71,7 +72,7 @@ def test_every_upstream_change_matches_the_shared_cases(demo: TestClient):
     # Each shared case starts from the clean seed, so reset between changes.
     for action in CASES:
         assert demo.post("/api/sim/reset").status_code == 204
-        assert demo.post(f"/api/sim/upstream/{action}").status_code == 200
+        assert change(demo, action).status_code == 200
         found = scan(demo)
         assert [comparable(a) for a in found] == CASES[action], action
         expected_status = ["logged" if c["level"] == 1 else "open" for c in CASES[action]]
@@ -79,8 +80,9 @@ def test_every_upstream_change_matches_the_shared_cases(demo: TestClient):
 
 
 def test_approve_updates_the_tickets_and_cannot_repeat(demo: TestClient, engine: Engine):
-    demo.post("/api/sim/upstream/rename-amount")
+    change(demo, "rename-amount")
     alert = scan(demo)[0]
+    sign_in(demo, "raj")  # Data Pipeline: DATA-10001 reads the renamed column
     res = demo.post(f"/api/alerts/{alert['id']}/resolve", json={"action": "approve"})
     assert res.status_code == 200
     assert res.json()["status"] == "approved" and res.json()["resolvedVia"] == "radar"
@@ -94,28 +96,29 @@ def test_approve_updates_the_tickets_and_cannot_repeat(demo: TestClient, engine:
 
 
 def test_hold_keeps_it_open_for_a_later_approval(demo: TestClient):
-    demo.post("/api/sim/upstream/migrate-orders")
+    change(demo, "migrate-orders")
     alert = scan(demo)[0]
+    sign_in(demo, "raj")
     assert demo.post(f"/api/alerts/{alert['id']}/resolve", json={"action": "hold"}).json()["status"] == "held"
     assert demo.post(f"/api/alerts/{alert['id']}/resolve", json={"action": "hold"}).status_code == 409
     assert demo.post(f"/api/alerts/{alert['id']}/resolve", json={"action": "approve"}).status_code == 200
 
 
 def test_logged_alerts_cannot_be_approved(demo: TestClient):
-    demo.post("/api/sim/upstream/add-region")
+    change(demo, "add-region")
     alert = scan(demo)[0]
     assert alert["status"] == "logged"
     assert demo.post(f"/api/alerts/{alert['id']}/resolve", json={"action": "approve"}).status_code == 409
 
 
 def test_upstream_change_once_only_and_known_ids_only(demo: TestClient):
-    assert demo.post("/api/sim/upstream/drop-feature").status_code == 200
-    assert demo.post("/api/sim/upstream/drop-feature").status_code == 409
-    assert demo.post("/api/sim/upstream/no-such-change").status_code == 404
+    assert change(demo, "drop-feature").status_code == 200
+    assert change(demo, "drop-feature").status_code == 409
+    assert change(demo, "no-such-change").status_code == 404
 
 
 def test_reset_clears_alerts_and_changes(demo: TestClient):
-    demo.post("/api/sim/upstream/rename-amount")
+    change(demo, "rename-amount")
     scan(demo)
     assert demo.post("/api/sim/reset").status_code == 204
     assert demo.get("/api/alerts").json() == []
@@ -151,8 +154,8 @@ def posts(monkeypatch) -> list[tuple[str, dict]]:
 
 def test_scan_posts_level_3_with_buttons_and_skips_level_1(demo: TestClient, posts, monkeypatch):
     monkeypatch.setattr(settings, "slack_webhook_url", "https://hooks.slack.test/T/B/X")
-    demo.post("/api/sim/upstream/add-region")  # level 1: not posted
-    demo.post("/api/sim/upstream/rename-amount")  # level 3: posted with buttons
+    change(demo, "add-region")  # level 1: not posted
+    change(demo, "rename-amount")  # level 3: posted with buttons
     scan(demo)
     assert len(posts) == 1
     url, body = posts[0]
@@ -162,7 +165,7 @@ def test_scan_posts_level_3_with_buttons_and_skips_level_1(demo: TestClient, pos
 
 
 def test_no_webhook_means_no_posts(demo: TestClient, posts):
-    demo.post("/api/sim/upstream/rename-amount")
+    change(demo, "rename-amount")
     scan(demo)
     assert posts == []
 
@@ -193,7 +196,7 @@ def slack_click(client: TestClient, alert_id: int, action_id: str, *, secret=SEC
 
 def test_slack_approve_click_resolves_and_replaces_the_message(demo: TestClient, posts, monkeypatch):
     monkeypatch.setattr(settings, "slack_signing_secret", SECRET)
-    demo.post("/api/sim/upstream/rename-amount")
+    change(demo, "rename-amount")
     alert = scan(demo)[0]
     # Slack clicks are authenticated by Slack's signature, not by the demo switch.
     monkeypatch.setattr(settings, "demo_writes", False)
@@ -211,7 +214,7 @@ def test_slack_approve_click_resolves_and_replaces_the_message(demo: TestClient,
 
 def test_slack_rejects_bad_or_old_signatures(demo: TestClient, posts, monkeypatch):
     monkeypatch.setattr(settings, "slack_signing_secret", SECRET)
-    demo.post("/api/sim/upstream/rename-amount")
+    change(demo, "rename-amount")
     alert = scan(demo)[0]
     assert slack_click(demo, alert["id"], "alert_approve", secret="wrong").status_code == 401
     assert slack_click(demo, alert["id"], "alert_approve", age=600).status_code == 401

@@ -13,6 +13,7 @@ from app import drafting
 from app.config import settings
 from app.seed import load_seed, seed
 from app.tables import llm_usage
+from tests.conftest import sign_in
 
 SOURCES = load_seed()["sources"]
 
@@ -93,6 +94,7 @@ def demo(engine: Engine, client: TestClient, monkeypatch) -> Iterator[TestClient
     with engine.begin() as conn:
         seed(conn, load_seed(), reset=True)
         conn.execute(llm_usage.delete())  # usage survives resets on purpose; tests start clean
+    sign_in(client, "maya")  # Product: may submit and decide ideas
     yield client
     with engine.begin() as conn:
         seed(conn, load_seed(), reset=True)

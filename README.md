@@ -45,9 +45,19 @@ change another team makes to a table or service your tickets depend on.
    A Level 1 change still shows on the map, as a grey dashed ring on the table. Each alert has
    **Show on map** (singles out the table and the tickets it touches) and ⤢ (a larger window).
    Nothing is approved by default. The DevOps team owns the staging deploy hook every STG ticket
-   uses, so its change shows a wide blast radius.
+   uses, so its change shows a wide blast radius. Each alert also has **Talk to the owner**: the
+   affected teams ask the owning team a question or propose a fix; the owner answers, approves or
+   rejects, and an approved proposal becomes the fix in the affected tickets.
 5. **Activity log.** An append-only record of who did what, when, and from where (radar or Slack),
    searchable by keyword, time range and who did it, loaded 50 entries at a time.
+
+6. **Teams and sign-in.** Everyone sees the same pages; your team decides which buttons work, and the
+   server checks the same rules on every write. **Sign in** (top right) as one of the fictional
+   people, one or two per team. Only **Product** decides on ideas, confirms assumptions and drafts
+   tickets; only the team that **owns a table** can change it (Simulate) and answer requests about
+   it; only teams whose **tickets are affected** approve or hold a fix and propose one; anyone else
+   can ask the owner a question. A disabled button says who can use it, and offers to sign you in
+   as someone who can. The activity log names the person behind each action.
 
 Agents only give suggestions in v1. They do not change code.
 
@@ -150,10 +160,11 @@ and the cost reasoning are in [docs/BACKEND.md](docs/BACKEND.md).
 | `src/DecisionCard.tsx` | The decision card, Claude drafting, model accuracy |
 | `src/ActivityLog.tsx` | The activity log and its filters |
 | `src/evaluate.ts`, `src/watcher.ts` | Estimate and recommendation; snapshot diff, impact tracing, alert levels |
+| `src/access.ts`, `backend/app/access.py` | Teams, demo sign-in and who may do what |
 | `src/api.ts` | The API client; falls back to the bundled sample when the API is unreachable |
 | `seed/` | The fictional data and the shared test cases both the browser and the server must pass |
 | `backend/app/` | FastAPI app: watcher, alerts, Slack, ideas, Claude drafting, effort model, activity log |
-| `backend/migrations/` | Alembic migrations (0001–0008) |
+| `backend/migrations/` | Alembic migrations (0001–0009) |
 | `backend/index.py` | The Lambda entry point: API requests, the scan schedule, migrations |
 | `backend/scripts/` | `dev.py` (local backend), `build_lambda.py` (release package) |
 | `infra/cloudformation.yml` | AWS: S3, CloudFront, the deploy role, the Lambda, API Gateway, schedule, alarms, budget |
@@ -162,8 +173,9 @@ and the cost reasoning are in [docs/BACKEND.md](docs/BACKEND.md).
 
 ## Not built yet
 
-- **Login.** There is none yet (Cognito is planned); `DemoWrites` decides whether visitors can change
-  the demo.
+- **Company login.** The demo signs in by picking a fictional person. Real sign-in through the
+  company's SSO (Cognito) replaces only that step; the team rules stay. Slack button clicks are
+  verified by Slack but not yet mapped to a team.
 - **Real catalogs.** The watcher diffs the catalog stored in the demo database; connecting it to a
   real `information_schema` or Databricks Unity Catalog is still to do.
 - **Text similarity.** Ideas are matched to past projects by tag overlap; embedding similarity

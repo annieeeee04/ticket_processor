@@ -10,6 +10,7 @@ export interface LogEntry {
   via?: 'radar' | 'slack';
   text: string;
   serverId?: number; // events.id, for paging (API mode)
+  person?: string; // who, when a signed-in person did it: "Lena Park (Data Platform)"
 }
 
 /** The log is fetched a page at a time, and the page never holds more than this many entries. */
@@ -62,7 +63,7 @@ export function isFiltered(f: LogFilter) {
 
 /** The same rules the server applies, for the offline sample's in-page log. */
 export function matches(e: LogEntry, f: LogFilter, now = new Date()): boolean {
-  const text = e.text.toLowerCase();
+  const text = `${e.text} ${e.person ?? ''}`.toLowerCase();
   if (!f.q.toLowerCase().split(/\s+/).filter(Boolean).every((w) => text.includes(w))) return false;
   if (f.actor && e.actor !== f.actor) return false;
   const { since, until } = timeWindow(f, now);
@@ -160,7 +161,8 @@ export function ActivityLog({ entries, filter, onFilter, serverFiltered, hasMore
             <time dateTime={e.at} title={new Date(e.at).toLocaleString()}>
               {e.time}
             </time>
-            <span className={`actor actor-${e.actor}`}>{e.actor === 'upstream' ? 'team' : e.actor}</span>
+            <span className={`actor actor-${e.actor}`}>{e.actor === 'upstream' ? 'team' : e.actor === 'you' ? 'person' : e.actor}</span>
+            {e.person && <span className="person">{e.person}</span>}
             {e.via && <span className="via">via {e.via}</span>}
             <p>{highlight(e.text, filter.q)}</p>
           </li>

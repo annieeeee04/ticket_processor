@@ -24,6 +24,7 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     func,
+    text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 
@@ -179,6 +180,8 @@ alerts = Table(
     Column("resolved_at", DateTime(timezone=True)),
     Column("resolved_by", Text),
     Column("resolved_via", Text),
+    # Questions and fix proposals between the affected teams and the owner (app/alerting.py).
+    Column("requests", JSONB, nullable=False, server_default=text("'[]'::jsonb")),
     CheckConstraint(_in("kind", CHANGE_KINDS), name="kind"),
     CheckConstraint("level BETWEEN 1 AND 3", name="level"),
     CheckConstraint(_in("status", ALERT_STATUSES), name="status"),
@@ -290,6 +293,7 @@ events = Table(
     Column("text", Text, nullable=False),
     Column("subject_type", Text),
     Column("subject_id", Text),
+    Column("person", Text),  # who, when a signed-in person did it, e.g. "Lena Park (Data Platform)"
     CheckConstraint(_in("actor", ACTORS), name="actor"),
     CheckConstraint(f"via IS NULL OR {_in('via', VIAS)}", name="via"),
 )

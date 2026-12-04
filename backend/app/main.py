@@ -5,13 +5,14 @@ from datetime import datetime
 from typing import Annotated, Literal
 from urllib.parse import parse_qs
 
-from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query, Request
+from fastapi import APIRouter, Cookie, Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.responses import JSONResponse
 from mangum import Mangum
 from sqlalchemy import Connection, Engine, select, text
 from sqlalchemy.exc import SQLAlchemyError
 
-from app import alerting, drafting, events, ideas, jobs, queries, slack
+from app import access, alerting, drafting, events, ideas, jobs, queries, slack
+from app.access import Person
 from app.config import settings
 from app.db import get_engine
 from app.schemas import (
@@ -26,9 +27,14 @@ from app.schemas import (
     IdeaOut,
     ModelOut,
     NewIdeaIn,
+    PeopleOut,
+    PersonOut,
     RadarOut,
+    ReplyIn,
+    RequestIn,
     ResolveIn,
     ScanOut,
+    SignInIn,
     TicketOut,
     UpstreamActionOut,
 )
@@ -42,6 +48,11 @@ app = FastAPI(
     openapi_url="/api/openapi.json",
 )
 api = APIRouter(prefix="/api")
+
+
+@app.exception_handler(access.Forbidden)
+def forbidden(_request: Request, err: access.Forbidden):
+    return JSONResponse({"detail": str(err)}, status_code=403)
 
 
 def engine_dep() -> Engine:
@@ -99,6 +110,59 @@ def get_ticket(ticket_id: str, conn: Conn):
     return found[0]
 
 
+# ── Who is signed in ────────────────────────────────────────────────────────────
+
+
+def current_person(radar_person: Annotated[str | None, Cookie()] = None) -> Person | None:
+    return access.verify(radar_person)
+
+
+def signed_in(person: Annotated[Person | None, Depends(current_person)]) -> Person:
+    if person is None:
+        raise HTTPException(status_code=401, detail="Sign in first: pick who you are in the header.")
+    return person
+
+
+Me = Annotated[Person, Depends(signed_in)]
+
+
+def _person_out(p: Person) -> PersonOut:
+    return PersonOut(id=p.id, name=p.name, team=p.team, team_name=p.team_name, role=p.role)
+
+
+@api.get("/people", response_model=PeopleOut, response_model_exclude_none=True)
+def people(person: Annotated[Person | None, Depends(current_person)]):
+    """The teams, the fictional people you can sign in as, and who you are now."""
+    return PeopleOut(
+        teams=list(access.TEAMS.values()),
+        people=[_person_out(p) for p in access.PEOPLE.values()],
+        me=_person_out(person) if person else None,
+    )
+
+
+@api.post("/session", response_model=PersonOut)
+def sign_in(body: SignInIn, request: Request, response: Response):
+    """Demo sign-in: pick a person. Production replaces this with the company's SSO."""
+    person = access.PEOPLE.get(body.person_id)
+    if person is None:
+        raise HTTPException(status_code=404, detail=f"No person {body.person_id}")
+    https = request.headers.get("x-forwarded-proto", request.url.scheme) == "https"
+    response.set_cookie(
+        access.COOKIE,
+        access.sign(person.id),
+        max_age=7 * 24 * 3600,
+        httponly=True,
+        samesite="lax",
+        secure=https,
+    )
+    return _person_out(person)
+
+
+@api.delete("/session", status_code=204)
+def sign_out(response: Response):
+    response.delete_cookie(access.COOKIE)
+
+
 # ── Watcher and alerts ──────────────────────────────────────────────────────────
 
 
@@ -117,14 +181,40 @@ def get_alerts(conn: Conn):
 
 
 @api.post("/alerts/{alert_id}/resolve", response_model=AlertOut, dependencies=[DemoWrites])
-def resolve_alert(alert_id: int, body: ResolveIn, engine: Annotated[Engine, Depends(engine_dep)]):
+def resolve_alert(alert_id: int, body: ResolveIn, me: Me, engine: Annotated[Engine, Depends(engine_dep)]):
+    with engine.begin() as conn:
+        return _alert_errors(
+            lambda: alerting.resolve(conn, alert_id, body.action, via="radar", by=me.label, person=me)
+        )
+
+
+def _alert_errors(fn):
     try:
-        with engine.begin() as conn:
-            return alerting.resolve(conn, alert_id, body.action, via="radar", by="radar")
+        return fn()
     except LookupError as err:
         raise HTTPException(status_code=404, detail=str(err)) from err
     except alerting.AlertConflict as err:
         raise HTTPException(status_code=409, detail=str(err)) from err
+    except ValueError as err:
+        raise HTTPException(status_code=422, detail=str(err)) from err
+
+
+@api.post("/alerts/{alert_id}/requests", response_model=AlertOut, dependencies=[DemoWrites])
+def add_request(alert_id: int, body: RequestIn, me: Me, engine: Annotated[Engine, Depends(engine_dep)]):
+    """Ask the table's owner a question, or propose a fix for them to approve."""
+    with engine.begin() as conn:
+        return _alert_errors(lambda: alerting.add_request(conn, alert_id, me, body.kind, body.text))
+
+
+@api.post(
+    "/alerts/{alert_id}/requests/{request_id}/reply", response_model=AlertOut, dependencies=[DemoWrites]
+)
+def reply_to_request(
+    alert_id: int, request_id: int, body: ReplyIn, me: Me, engine: Annotated[Engine, Depends(engine_dep)]
+):
+    """The owning team answers a question, or approves or rejects a proposed fix."""
+    with engine.begin() as conn:
+        return _alert_errors(lambda: alerting.reply(conn, alert_id, request_id, me, body.decision, body.text))
 
 
 @api.post(
@@ -162,9 +252,10 @@ def list_ideas(conn: Conn):
     status_code=201,
     dependencies=[DemoWrites],
 )
-def submit_idea(body: NewIdeaIn, engine: Annotated[Engine, Depends(engine_dep)]):
+def submit_idea(body: NewIdeaIn, me: Me, engine: Annotated[Engine, Depends(engine_dep)]):
+    access.require_product(me, "submit ideas")
     with engine.begin() as conn:
-        return _idea_errors(lambda: ideas.create_idea(conn, body.title, body.pitch, body.tags))
+        return _idea_errors(lambda: ideas.create_idea(conn, body.title, body.pitch, body.tags, by=me.label))
 
 
 @api.post(
@@ -186,10 +277,13 @@ def evaluate_idea(idea_id: str, engine: Annotated[Engine, Depends(engine_dep)]):
     dependencies=[DemoWrites],
 )
 def set_assumption(
-    idea_id: str, position: int, body: AssumptionIn, engine: Annotated[Engine, Depends(engine_dep)]
+    idea_id: str, position: int, body: AssumptionIn, me: Me, engine: Annotated[Engine, Depends(engine_dep)]
 ):
+    access.require_product(me, "confirm assumptions")
     with engine.begin() as conn:
-        return _idea_errors(lambda: ideas.set_assumption(conn, idea_id, position, body.confirmed))
+        return _idea_errors(
+            lambda: ideas.set_assumption(conn, idea_id, position, body.confirmed, by=me.label)
+        )
 
 
 @api.post(
@@ -198,10 +292,11 @@ def set_assumption(
     response_model_exclude_none=True,
     dependencies=[DemoWrites],
 )
-def decide_idea(idea_id: str, body: DecisionIn, engine: Annotated[Engine, Depends(engine_dep)]):
+def decide_idea(idea_id: str, body: DecisionIn, me: Me, engine: Annotated[Engine, Depends(engine_dep)]):
     """Go publishes the drafted tickets; Go and Pass are final, Validate first is not."""
+    access.require_product(me, "decide on ideas")
     with engine.begin() as conn:
-        idea, published = _idea_errors(lambda: ideas.decide(conn, idea_id, body.decision))
+        idea, published = _idea_errors(lambda: ideas.decide(conn, idea_id, body.decision, by=me.label))
         return DecisionOut(idea=idea, published=published)
 
 
@@ -211,8 +306,9 @@ def decide_idea(idea_id: str, body: DecisionIn, engine: Annotated[Engine, Depend
     response_model_exclude_none=True,
     dependencies=[DemoWrites],
 )
-def draft_idea(idea_id: str, engine: Annotated[Engine, Depends(engine_dep)]):
+def draft_idea(idea_id: str, me: Me, engine: Annotated[Engine, Depends(engine_dep)]):
     """Claude drafts the build tickets; the plan is validated against the catalog before saving."""
+    access.require_product(me, "ask Claude to draft tickets")
     try:
         return drafting.draft_idea(engine, idea_id)
     except LookupError as err:
@@ -282,11 +378,11 @@ def get_upstream_actions(conn: Conn):
     response_model_exclude_none=True,
     dependencies=[DemoWrites],
 )
-def make_upstream_change(action_id: str, engine: Annotated[Engine, Depends(engine_dep)]):
-    """Change the catalog as another team would. The watcher is not told."""
+def make_upstream_change(action_id: str, me: Me, engine: Annotated[Engine, Depends(engine_dep)]):
+    """Change the catalog as the owning team would (you must be on it). The watcher is not told."""
     try:
         with engine.begin() as conn:
-            alerting.apply_upstream_action(conn, action_id)
+            alerting.apply_upstream_action(conn, action_id, person=me)
     except alerting.UnknownAction as err:
         raise HTTPException(status_code=404, detail=f"No upstream action {err}") from err
     except alerting.AlertConflict as err:

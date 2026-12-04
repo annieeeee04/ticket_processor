@@ -74,6 +74,7 @@ class AlertOut(Out):
     latency_sec: int | None = None
     resolved_by: str | None = None
     resolved_via: Literal["radar", "slack"] | None = None
+    requests: list[dict] = []  # see app/alerting.py: ask / propose / reply
 
 
 class ScanOut(Out):
@@ -93,6 +94,34 @@ class UpstreamActionOut(Out):
 
 class ResolveIn(Out):
     action: Literal["approve", "hold"]
+
+
+class RequestIn(Out):
+    kind: Literal["question", "proposal"]
+    text: str = Field(min_length=1, max_length=1000)
+
+
+class ReplyIn(Out):
+    decision: Literal["answer", "approve", "reject"]
+    text: str = Field(default="", max_length=1000)
+
+
+class PersonOut(Out):
+    id: str
+    name: str
+    team: str
+    team_name: str
+    role: str
+
+
+class PeopleOut(Out):
+    teams: list[dict]
+    people: list[PersonOut]
+    me: PersonOut | None = None
+
+
+class SignInIn(Out):
+    person_id: str
 
 
 # ── Milestone 3: ideas, decisions and the activity log ──────────────────────────
@@ -187,6 +216,7 @@ class EventOut(Out):
     text: str
     subject_type: str | None = None
     subject_id: str | None = None
+    person: str | None = None
 
 
 # ── Milestone 4: Claude ─────────────────────────────────────────────────────────
