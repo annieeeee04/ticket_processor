@@ -11,6 +11,7 @@ from app.config import settings
 from app.seed import load_seed, seed
 from app.tables import model_versions, past_tickets
 from app.ticket_history import generate
+from tests.conftest import sign_in
 
 sklearn = pytest.importorskip("sklearn", reason="training needs the train group: uv sync --group train")
 from app.train import export, load_history, pred25, r2, time_split, train  # noqa: E402
@@ -31,6 +32,7 @@ def demo(engine: Engine, client: TestClient, trained: dict, monkeypatch) -> Iter
     monkeypatch.setattr(settings, "slack_webhook_url", "")
     with engine.begin() as conn:
         seed(conn, load_seed(), reset=True)
+    sign_in(client, "maya")  # Product: may submit and decide ideas
     yield client
 
 

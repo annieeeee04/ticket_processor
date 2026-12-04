@@ -5,7 +5,8 @@ from datetime import timedelta
 
 from sqlalchemy import Connection, func, insert, select, text, update
 
-from app import events, queries
+from app import access, events, queries
+from app.access import Person
 from app.config import SEED_DIR
 from app.schemas import AlertOut, UpstreamActionOut
 from app.tables import alerts, catalog_snapshots, sim_actions, source_columns, sources, tickets
@@ -46,6 +47,7 @@ def _alert_out(row) -> AlertOut:
         latency_sec=row.latency_sec,
         resolved_by=row.resolved_by,
         resolved_via=row.resolved_via,
+        requests=list(row.requests or []),
     )
 
 
@@ -114,13 +116,30 @@ def _log_detection(conn: Connection, alert_id: int, change: dict, impact: dict) 
     events.log(conn, "agent", "alert.traced", text_, **ref)
 
 
-def resolve(conn: Connection, alert_id: int, action: str, via: str, by: str) -> AlertOut:
-    """Approve or hold an alert. Approving writes the fix into the affected tickets' suggestion."""
+def _locked(conn: Connection, alert_id: int):
     row = conn.execute(select(alerts).where(alerts.c.id == alert_id).with_for_update()).one_or_none()
     if row is None:
         raise LookupError(f"No alert {alert_id}")
+    return row
+
+
+def _owner(conn: Connection, source_id: str) -> str:
+    return conn.execute(select(sources.c.owner_team).where(sources.c.id == source_id)).scalar_one()
+
+
+def resolve(
+    conn: Connection, alert_id: int, action: str, via: str, by: str, person: Person | None = None
+) -> AlertOut:
+    """Approve or hold an alert. Approving writes the fix into the affected tickets' suggestion.
+
+    From the radar, `person` must be on a team whose tickets are affected. Slack clicks are
+    verified by Slack's signature instead (Slack users aren't mapped to teams yet).
+    """
+    row = _locked(conn, alert_id)
     if row.status in ("approved", "logged"):
         raise AlertConflict(f"Alert {alert_id} is {row.status}; nothing to {action}.")
+    if person is not None:
+        access.require_affected(person, list(row.direct), list(row.downstream), f"{action} this fix")
     if action == "hold" and row.status == "held":
         raise AlertConflict(f"Alert {alert_id} is already on hold.")
 
@@ -136,7 +155,7 @@ def resolve(conn: Connection, alert_id: int, action: str, via: str, by: str) -> 
             .where(tickets.c.id.in_(list(row.direct)))
             .values(suggestion=row.fix, updated_at=func.now())
         )
-    ref = {"subject_type": "alert", "subject_id": alert_id}
+    ref = {"subject_type": "alert", "subject_id": alert_id, "person": person.label if person else None}
     summary = row.change["summary"]
     if action == "hold":
         events.log(
@@ -156,6 +175,110 @@ def resolve(conn: Connection, alert_id: int, action: str, via: str, by: str) -> 
             "agent",
             "suggestions.updated",
             f"Updated the suggestions on {', '.join(row.direct)}. No code was changed.",
+            subject_type="alert",
+            subject_id=alert_id,
+        )
+    return _alert_out(conn.execute(select(alerts).where(alerts.c.id == alert_id)).one())
+
+
+# ── Talking to the owner ────────────────────────────────────────────────────────
+#
+# A request is a question to the table's owner ("what replaces this column?") or a proposed
+# fix for the owner to approve. Anyone off the owning team may ask; only teams whose tickets
+# are affected may propose a fix; only the owning team answers, approves or rejects.
+# Approving a proposal makes it the alert's fix and writes it into the affected tickets'
+# suggestions, as approving the agent's fix does. Nothing here changes code.
+
+
+def add_request(conn: Connection, alert_id: int, person: Person, kind: str, text_: str) -> AlertOut:
+    row = _locked(conn, alert_id)
+    owner = _owner(conn, row.source_id)
+    if access.team_of_owner(owner) == person.team:
+        raise access.Forbidden(f"You are on the {owner}: it owns this table, so you answer requests here.")
+    if kind == "proposal":
+        access.require_affected(person, list(row.direct), list(row.downstream), "propose a fix")
+    if row.status == "approved":
+        raise AlertConflict(f"Alert {alert_id} is already approved.")
+    requests = list(row.requests or [])
+    now = conn.execute(select(func.now())).scalar_one()
+    request = {
+        "id": len(requests) + 1,
+        "kind": kind,
+        "text": text_.strip(),
+        "by": person.label,
+        "team": person.team,
+        "at": now.isoformat(),
+        "status": "open",
+    }
+    conn.execute(update(alerts).where(alerts.c.id == alert_id).values(requests=[*requests, request]))
+    what = "Asked" if kind == "question" else "Proposed a fix to"
+    events.log(
+        conn,
+        "you",
+        f"alert.{kind}",
+        f"{what} the {owner} about {row.change['summary']}: “{request['text']}”",
+        subject_type="alert",
+        subject_id=alert_id,
+        person=person.label,
+    )
+    return _alert_out(conn.execute(select(alerts).where(alerts.c.id == alert_id)).one())
+
+
+def reply(
+    conn: Connection, alert_id: int, request_id: int, person: Person, decision: str, text_: str
+) -> AlertOut:
+    row = _locked(conn, alert_id)
+    owner = _owner(conn, row.source_id)
+    access.require_owner(person, owner, "answer requests about this table")
+    requests = list(row.requests or [])
+    request = next((r for r in requests if r["id"] == request_id), None)
+    if request is None:
+        raise LookupError(f"No request {request_id} on alert {alert_id}")
+    if request["status"] != "open":
+        raise AlertConflict(f"Request {request_id} was already {request['status']}.")
+    allowed = ("answer",) if request["kind"] == "question" else ("approve", "reject")
+    if decision not in allowed:
+        raise ValueError(f"A {request['kind']} can be {' or '.join(allowed)}ed, not {decision}ed.")
+    if decision == "answer" and not text_.strip():
+        raise ValueError("Write the answer.")
+    if decision == "approve" and row.status == "approved":
+        raise AlertConflict(f"Alert {alert_id} is already approved.")
+
+    now = conn.execute(select(func.now())).scalar_one()
+    status = {"answer": "answered", "approve": "approved", "reject": "rejected"}[decision]
+    request = {
+        **request,
+        "status": status,
+        "reply": {"by": person.label, "text": text_.strip(), "at": now.isoformat()},
+    }
+    requests = [request if r["id"] == request_id else r for r in requests]
+    values: dict = {"requests": requests}
+    if decision == "approve":
+        values |= {
+            "fix": request["text"],
+            "status": "approved",
+            "resolved_at": func.now(),
+            "resolved_by": person.label,
+            "resolved_via": "radar",
+        }
+    conn.execute(update(alerts).where(alerts.c.id == alert_id).values(**values))
+
+    ref = {"subject_type": "alert", "subject_id": alert_id}
+    said = f": “{text_.strip()}”" if text_.strip() else "."
+    verb = {"answer": "Answered", "approve": "Approved", "reject": "Rejected"}[decision]
+    target = f"{request['by']}'s {'question' if request['kind'] == 'question' else 'proposed fix'}"
+    events.log(conn, "you", f"request.{status}", f"{verb} {target}{said}", person=person.label, **ref)
+    if decision == "approve" and row.direct:
+        conn.execute(
+            update(tickets)
+            .where(tickets.c.id.in_(list(row.direct)))
+            .values(suggestion=request["text"], updated_at=func.now())
+        )
+        events.log(
+            conn,
+            "agent",
+            "suggestions.updated",
+            f"Updated the suggestions on {', '.join(row.direct)} with the approved fix. No code was changed.",
             **ref,
         )
     return _alert_out(conn.execute(select(alerts).where(alerts.c.id == alert_id)).one())
@@ -209,11 +332,14 @@ def list_upstream_actions(conn: Connection) -> list[UpstreamActionOut]:
     return out
 
 
-def apply_upstream_action(conn: Connection, action_id: str) -> None:
-    """Change the catalog the way another team would. Tells the watcher nothing."""
+def apply_upstream_action(conn: Connection, action_id: str, person: Person | None = None) -> None:
+    """Change the catalog the way another team would. Tells the watcher nothing.
+    From the radar, only the owning team may (`person`)."""
     action = UPSTREAM_ACTIONS.get(action_id)
     if action is None:
         raise UnknownAction(action_id)
+    if person is not None:
+        access.require_owner(person, action["team"], "change this table")
     if conn.execute(select(sim_actions).where(sim_actions.c.action_id == action_id)).first():
         raise AlertConflict(f"{action_id} was already made. Reset the demo to try it again.")
 
@@ -252,4 +378,5 @@ def apply_upstream_action(conn: Connection, action_id: str) -> None:
         f"{action['team']}: {action['label']}. (Simulated: the teams that read it are not told.)",
         subject_type="source",
         subject_id=sid,
+        person=person.label if person else None,
     )

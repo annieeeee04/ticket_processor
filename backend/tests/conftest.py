@@ -4,6 +4,7 @@ CI sets TEST_DATABASE_URL to a Postgres service container. Locally, without it, 
 tests start a throwaway Postgres from the pgserver package (no install needed).
 """
 
+import json
 import os
 from collections.abc import Iterator
 
@@ -13,7 +14,7 @@ from alembic.config import Config
 from fastapi.testclient import TestClient
 from sqlalchemy import Engine
 
-from app.config import BACKEND_DIR
+from app.config import BACKEND_DIR, REPO_ROOT
 from app.db import make_engine
 from app.main import app, engine_dep
 from app.seed import load_seed, seed
@@ -57,3 +58,28 @@ def client(engine: Engine) -> Iterator[TestClient]:
     with TestClient(app) as c:
         yield c
     app.dependency_overrides.clear()
+
+
+# ── Signing in (app/access.py) ──────────────────────────────────────────────────
+
+_UPSTREAM = {a["id"]: a for a in json.loads((REPO_ROOT / "seed" / "upstream.json").read_text())}
+# One fictional person per owning team (seed/people.json).
+OWNER_PERSON = {
+    "Data Platform team": "lena",
+    "Accounts team": "sam",
+    "Billing team": "nora",
+    "Backend team": "sofia",
+    "DevOps team": "tom",
+}
+
+
+def sign_in(client: TestClient, person_id: str) -> None:
+    res = client.post("/api/session", json={"personId": person_id})
+    assert res.status_code == 200, res.text
+
+
+def change(client: TestClient, action_id: str):
+    """Make a simulated change as someone on the team that owns the table."""
+    action = _UPSTREAM.get(action_id)
+    sign_in(client, OWNER_PERSON[action["team"]] if action else "lena")
+    return client.post(f"/api/sim/upstream/{action_id}")

@@ -190,6 +190,7 @@ def create_idea(conn: Connection, title: str, pitch: str, tags: list[str], by: s
         "idea.submitted",
         f"Submitted idea: {title}",
         via="radar",
+        person=None if by == "radar" else by,
         subject_type="idea",
         subject_id=idea_id,
     )
@@ -284,6 +285,7 @@ def set_assumption(
         "assumption.confirmed" if confirmed else "assumption.reopened",
         f"{'Marked confirmed' if confirmed else 'Reopened'} ({row.owner_role}): {row.text}",
         via="radar",
+        person=None if by == "radar" else by,
         subject_type="idea",
         subject_id=idea_id,
     )
@@ -317,6 +319,7 @@ def decide(conn: Connection, idea_id: str, decision: str, by: str = "radar") -> 
         f"idea.{decision}",
         f"Decision on “{idea.title}”: {word}{against}",
         via="radar",
+        person=None if by == "radar" else by,
         subject_type="idea",
         subject_id=idea_id,
     )

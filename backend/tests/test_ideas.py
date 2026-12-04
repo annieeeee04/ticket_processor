@@ -11,6 +11,7 @@ from sqlalchemy.exc import DBAPIError
 from app.config import REPO_ROOT, settings
 from app.seed import load_seed, seed
 from app.tables import events
+from tests.conftest import change, sign_in
 
 SEED_IDEAS = json.loads((REPO_ROOT / "seed" / "ideas.json").read_text())
 CASES = json.loads((REPO_ROOT / "seed" / "evaluate-cases.json").read_text())["cases"]
@@ -23,6 +24,7 @@ def demo(engine: Engine, client: TestClient, monkeypatch) -> Iterator[TestClient
     monkeypatch.setattr(settings, "slack_webhook_url", "")
     with engine.begin() as conn:
         seed(conn, load_seed(), reset=True)
+    sign_in(client, "maya")  # Product: may submit and decide ideas
     yield client
     with engine.begin() as conn:
         seed(conn, load_seed(), reset=True)
@@ -87,9 +89,10 @@ def test_go_publishes_the_tickets_and_the_watcher_sees_them(demo: TestClient):
     )
 
     # Dropping usage_events.feature now breaks the published usage-alert tickets.
-    demo.post("/api/sim/upstream/drop-feature")
+    change(demo, "drop-feature")
     alert = demo.post("/api/watcher/scan").json()["alerts"][0]
     assert alert["level"] == 3 and alert["direct"] == ["DPLAT-10001", "DATA-10002"]
+    sign_in(demo, "maya")
 
     # Decided ideas are final.
     assert demo.post("/api/ideas/usage-alerts/decision", json={"decision": "pass"}).status_code == 409
@@ -144,7 +147,7 @@ def test_submitting_a_new_idea(demo: TestClient):
 
 
 def test_activity_log_is_newest_first_and_append_only(demo: TestClient, engine: Engine):
-    demo.post("/api/sim/upstream/rename-amount")
+    change(demo, "rename-amount")
     demo.post("/api/watcher/scan")
     log = demo.get("/api/events").json()
     assert [e["kind"] for e in log[:3]] == ["alert.traced", "alert.detected", "upstream.changed"]
@@ -156,11 +159,13 @@ def test_activity_log_is_newest_first_and_append_only(demo: TestClient, engine: 
 
 
 def test_alert_actions_are_logged_with_where_they_came_from(demo: TestClient):
-    demo.post("/api/sim/upstream/migrate-orders")
+    change(demo, "migrate-orders")
     alert = demo.post("/api/watcher/scan").json()["alerts"][0]
+    sign_in(demo, "raj")
     demo.post(f"/api/alerts/{alert['id']}/resolve", json={"action": "hold"})
     held = demo.get("/api/events").json()[0]
     assert held["kind"] == "alert.held" and held["via"] == "radar" and held["subjectId"] == str(alert["id"])
+    assert held["person"] == "Raj Patel (Data Pipeline)"
 
 
 def test_idea_writes_are_off_unless_enabled(client: TestClient, monkeypatch):

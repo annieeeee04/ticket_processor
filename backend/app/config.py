@@ -12,7 +12,14 @@ SEED_DIR = BACKEND_DIR / "seed" if (BACKEND_DIR / "seed").is_dir() else REPO_ROO
 BUILD_FILE = BACKEND_DIR / "build.json"
 
 # Secrets in AWS SSM Parameter Store, under SSM_PREFIX (e.g. /ticket-radar/DATABASE_URL).
-SSM_SECRETS = ("DATABASE_URL", "ANTHROPIC_API_KEY", "SLACK_WEBHOOK_URL", "SLACK_SIGNING_SECRET", "SITE_URL")
+SSM_SECRETS = (
+    "DATABASE_URL",
+    "ANTHROPIC_API_KEY",
+    "SLACK_WEBHOOK_URL",
+    "SLACK_SIGNING_SECRET",
+    "SITE_URL",
+    "SESSION_SECRET",
+)
 
 
 class Settings(BaseSettings):
@@ -25,9 +32,11 @@ class Settings(BaseSettings):
     app_commit: str = "local"
 
     # Write endpoints (simulated upstream changes, scan now, approve/hold from the radar,
-    # reset) have no login yet, so they are off unless explicitly enabled. scripts/dev.py
-    # turns them on locally. Real logins replace this in a later milestone.
+    # reset) are off unless explicitly enabled. scripts/dev.py turns them on locally. With them
+    # on, each write also checks the signed-in person's team (app/access.py).
     demo_writes: bool = False
+    # Signs the demo sign-in cookie. Empty = derived from DATABASE_URL (see app/access.py).
+    session_secret: str = ""
 
     site_url: str = "http://localhost:5173"  # linked from Slack messages
     slack_webhook_url: str = ""  # incoming webhook; empty = don't post to Slack
