@@ -12,7 +12,8 @@ are in src/access.ts.
 import hashlib
 import hmac
 import json
-from dataclasses import dataclass
+import time
+from dataclasses import dataclass, replace
 
 from app.config import SEED_DIR, settings
 from app.ticket_keys import TEAM_KEY
@@ -29,6 +30,7 @@ class Person:
     name: str
     team: str
     role: str
+    via_admin: bool = False  # the admin is acting as this person
 
     @property
     def team_name(self) -> str:
@@ -37,7 +39,7 @@ class Person:
     @property
     def label(self) -> str:
         """How the activity log names them, e.g. "Lena Park (Data Platform)"."""
-        return f"{self.name} ({self.team_name})"
+        return f"{self.name} ({self.team_name})" + (" · by admin" if self.via_admin else "")
 
 
 PEOPLE: dict[str, Person] = {p["id"]: Person(**p) for p in _DATA["people"]}
@@ -57,18 +59,61 @@ def _secret() -> bytes:
     return base.encode()
 
 
-def sign(person_id: str) -> str:
-    mac = hmac.new(_secret(), person_id.encode(), hashlib.sha256).hexdigest()[:32]
-    return f"{person_id}.{mac}"
+SESSION_DAYS = 7
 
 
-def verify(cookie: str | None) -> Person | None:
+@dataclass(frozen=True)
+class Session:
+    """Who is signed in: an employee's own account, or the admin (optionally acting as someone)."""
+
+    account_id: str
+    is_admin: bool
+    person: Person | None  # who actions are done as; None for the admin before picking someone
+
+
+def _mac(payload: str) -> str:
+    return hmac.new(_secret(), payload.encode(), hashlib.sha256).hexdigest()[:32]
+
+
+def sign(
+    account_id: str, is_admin: bool = False, acting_id: str | None = None, now: float | None = None
+) -> str:
+    """The cookie: account|admin|acting-as|issued, then an HMAC of it. Expires after SESSION_DAYS."""
+    issued = int(now if now is not None else time.time())
+    payload = f"{account_id}|{int(is_admin)}|{acting_id or ''}|{issued}"
+    return f"{payload}.{_mac(payload)}"
+
+
+def verify(cookie: str | None, now: float | None = None) -> Session | None:
     if not cookie or "." not in cookie:
         return None
-    person_id, _ = cookie.rsplit(".", 1)
-    if not hmac.compare_digest(sign(person_id), cookie):
+    payload, mac = cookie.rsplit(".", 1)
+    if not hmac.compare_digest(_mac(payload), mac):
         return None
-    return PEOPLE.get(person_id)
+    try:
+        account_id, admin, acting_id, issued = payload.split("|")
+        if (now if now is not None else time.time()) - int(issued) > SESSION_DAYS * 86400:
+            return None
+    except ValueError:
+        return None
+    if admin == "1":
+        acting = PEOPLE.get(acting_id) if acting_id else None
+        return Session(account_id, True, replace(acting, via_admin=True) if acting else None)
+    person = PEOPLE.get(account_id)
+    return Session(account_id, False, person) if person else None
+
+
+def search_people(q: str = "", team: str = "") -> list[Person]:
+    """For the admin's picker: every word must match the name, role, team or username."""
+    words = q.lower().split()
+    found = []
+    for p in PEOPLE.values():
+        if team and p.team != team:
+            continue
+        hay = f"{p.name} {p.role} {p.team_name} {p.team} {p.id}".lower()
+        if all(w in hay for w in words):
+            found.append(p)
+    return sorted(found, key=lambda p: (p.team_name, p.name))
 
 
 # ── Teams of things ─────────────────────────────────────────────────────────────

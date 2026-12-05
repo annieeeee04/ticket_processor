@@ -16,6 +16,7 @@ from typing import Any
 from sqlalchemy import Connection, func, insert, select, text
 
 from app import events
+from app.accounts import ensure_accounts
 from app.alerting import take_snapshot
 from app.config import SEED_DIR
 from app.db import get_engine
@@ -154,6 +155,7 @@ def seed(conn: Connection, data: dict[str, Any], reset: bool = False) -> dict[st
     # The watcher's baseline: its first scan compares against this catalog.
     take_snapshot(conn)
     idea_count = seed_ideas(conn)
+    ensure_accounts(conn)  # only adds missing accounts; passwords people changed stay
     events.log(
         conn,
         "system",

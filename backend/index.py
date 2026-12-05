@@ -32,6 +32,7 @@ def migrate() -> dict[str, Any]:
     from alembic.config import Config
     from alembic.script import ScriptDirectory
 
+    from app.accounts import ensure_accounts
     from app.seed import SeedRefused, load_seed, seed, seed_ticket_history
     from app.tables import past_tickets
 
@@ -49,6 +50,7 @@ def migrate() -> dict[str, Any]:
     with get_engine().begin() as conn:
         if not conn.execute(select(func.count()).select_from(past_tickets)).scalar_one():
             history = seed_ticket_history(conn)
+        accounts_added = ensure_accounts(conn)
     head = ScriptDirectory.from_config(cfg).get_current_head()
     result = {
         "version": settings.app_version,
@@ -56,6 +58,7 @@ def migrate() -> dict[str, Any]:
         "migration": head,
         "seeded": seeded,
         "historyLoaded": history,
+        "accountsAdded": accounts_added,
     }
     log.info("Migrated: %s", result)
     return result

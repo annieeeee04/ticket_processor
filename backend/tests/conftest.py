@@ -12,12 +12,14 @@ import pytest
 from alembic import command
 from alembic.config import Config
 from fastapi.testclient import TestClient
-from sqlalchemy import Engine
+from sqlalchemy import Engine, update
 
 from app.config import BACKEND_DIR, REPO_ROOT
 from app.db import make_engine
 from app.main import app, engine_dep
+from app.passwords import hash_password
 from app.seed import load_seed, seed
+from app.tables import accounts
 
 
 @pytest.fixture(scope="session")
@@ -48,6 +50,8 @@ def engine(database_url: str) -> Iterator[Engine]:
     eng = make_engine(database_url)
     with eng.begin() as conn:
         seed(conn, load_seed(), reset=True)
+        # Tests sign in with one known password (the demo's real ones are in demo-accounts.local.md).
+        conn.execute(update(accounts).values(password_hash=TEST_HASH))
     yield eng
     eng.dispose()
 
@@ -73,8 +77,13 @@ OWNER_PERSON = {
 }
 
 
-def sign_in(client: TestClient, person_id: str) -> None:
-    res = client.post("/api/session", json={"personId": person_id})
+TEST_PASSWORD = "test-password-123"
+TEST_HASH = hash_password(TEST_PASSWORD, n=2**10)  # cheap to check: tests sign in a lot
+
+
+def sign_in(client: TestClient, username: str, password: str = TEST_PASSWORD) -> None:
+    """Sign in with a username and password. Usernames are the people's ids (lena, raj, ...)."""
+    res = client.post("/api/session", json={"username": username, "password": password})
     assert res.status_code == 200, res.text
 
 

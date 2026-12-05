@@ -313,6 +313,21 @@ change_runs = Table(
     CheckConstraint(_in("status", RUN_STATUSES), name="status"),
 )
 
+# Sign-in accounts (app/accounts.py): one per fictional employee, plus the admin. Not part of
+# the demo reset, so changed passwords stay.
+accounts = Table(
+    "accounts",
+    metadata,
+    Column("id", Text, primary_key=True),  # the person's id in seed/people.json, or "admin"
+    Column("username", Text, nullable=False, unique=True),
+    Column("password_hash", Text, nullable=False),
+    Column("is_admin", Boolean, nullable=False, server_default=text("false")),
+    Column("failed_attempts", Integer, nullable=False, server_default=text("0")),
+    Column("locked_until", DateTime(timezone=True)),
+    Column("last_sign_in_at", DateTime(timezone=True)),
+    Column("password_changed_at", DateTime(timezone=True)),
+)
+
 # Open pages to push changes to (app/live.py): API Gateway WebSocket connection ids.
 live_connections = Table(
     "live_connections",

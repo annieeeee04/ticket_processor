@@ -480,3 +480,19 @@ h3.more { margin-top: 8px; padding-top: 12px; border-top: 1px solid var(--line);
 .snapshot-submit { background: var(--accent); color: #fff; border-radius: 6px; padding: 3px 10px; font-size: 12px; }
 .snapshot-id { color: #46a758; font-weight: 700; font-size: 12.5px; }
 .form-snapshot .fineprint { padding: 0 12px 8px; }
+
+/* Sign-in, account and the admin's act-as picker */
+.login { display: flex; flex-direction: column; gap: 10px; max-width: 360px; }
+.login label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: var(--muted); }
+.login input { background: #262626; color: var(--text); border: 1px solid #3a3a3a; border-radius: 6px; padding: 7px 9px; font: inherit; }
+.login input:focus { outline: none; border-color: var(--accent); }
+.change-password { margin-top: 14px; }
+.change-password summary { cursor: pointer; color: var(--muted); font-size: 13px; }
+.change-password form { margin-top: 8px; }
+.ok-note { color: #46a758; font-size: 13px; margin: 0; }
+.admin-badge { font-size: 10.5px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; color: #e9b949; border: 1px solid #e9b949; border-radius: 4px; padding: 0 5px; margin-right: 6px; }
+.act-as .filters { display: flex; gap: 8px; flex-wrap: wrap; }
+.act-as .filters input { flex: 1 1 200px; }
+.people-list { list-style: none; margin: 6px 0; padding: 0; display: flex; flex-direction: column; gap: 4px; max-height: 50vh; overflow-y: auto; }
+.people-list button { width: 100%; display: flex; flex-direction: column; align-items: flex-start; gap: 2px; text-align: left; padding: 7px 10px; }
+.people-list button.active { border-color: var(--accent); background: rgba(139, 108, 239, 0.15); }

@@ -44,6 +44,12 @@ def main() -> None:
     except SeedRefused:
         print("Demo data already loaded (python -m app.seed --reset to reload).")
 
+    from app.accounts import ensure_accounts
+
+    with get_engine().begin() as conn:
+        if added := ensure_accounts(conn):
+            print(f"Added {added} sign-in accounts (passwords: demo-accounts.local.md)")
+
     # The effort model: databases from before milestone 5 get the ticket history, and the
     # first start trains a model (a few seconds) so evaluations can use it.
     from sqlalchemy import func, select

@@ -13,6 +13,7 @@ import {
   type ServerIdea,
   type ServerModel,
   type ServerUpstreamAction,
+  type SessionInfo,
 } from './api';
 import { applyUpstream, AREA_ORDER, AREA_SHORT, chainOf, IDEAS, keyNumber, UPSTREAM_ACTIONS, type Idea, type RadarData, type Source, type Ticket } from './data';
 import {
@@ -26,11 +27,11 @@ import {
   rememberedPerson,
   rememberPerson,
   teamOfOwner,
-  TEAM_LIST,
   type Permit,
   type Person,
 } from './access';
 import { ActivityLog, LOG_PAGE, MAX_LOG_ENTRIES, NO_FILTER, timeWindow, type LogEntry, type LogFilter } from './ActivityLog';
+import { AccountDialog, type AccountView } from './Account';
 import { Modal } from './Modal';
 import { ResizeHandle, useSplit } from './ResizeHandle';
 import { DecisionCard, type Decision } from './DecisionCard';
@@ -160,7 +161,8 @@ export default function App({ initial, origin }: { initial: RadarData; origin: D
   const [splitPct, setSplitPct] = useSplit();
   // Who is signed in. The demo picks a fictional person; production uses the company's SSO.
   const [me, setMe] = useState<Person | null>(() => (origin === 'api' ? null : rememberedPerson()));
-  const [signInOpen, setSignInOpen] = useState(false);
+  const [session, setSession] = useState<SessionInfo | null>(null); // API mode: the signed-in account
+  const [accountView, setAccountView] = useState<AccountView | null>(null); // the sign-in / account window
   const meLabel = me ? labelOf(me) : undefined;
   const mainRef = useRef<HTMLElement>(null);
   const [lastScan, setLastScan] = useState(now());
@@ -337,7 +339,7 @@ export default function App({ initial, origin }: { initial: RadarData; origin: D
   function serverFailed(what: string, err: unknown) {
     if (err instanceof ApiError && err.status === 401) {
       addLog({ actor: 'system', text: `${what}: sign in first (top right).` });
-      setSignInOpen(true);
+      setAccountView('signin');
       return;
     }
     if (err instanceof ApiError && err.status === 403 && !err.message.includes('DEMO_WRITES')) {
@@ -469,7 +471,7 @@ export default function App({ initial, origin }: { initial: RadarData; origin: D
         setFixNotes(notes);
       })
       .catch((err) => serverFailed('Loading alerts', err));
-    server.me().then(setMe, () => {});
+    server.session().then(applySession, () => {});
     server.claudeBudget().then(setClaudeBudget, () => setClaudeBudget(null));
     server.models().then((list) => setEffortModel(list.find((m) => m.name === 'effort' && m.promoted)), () => {});
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
@@ -528,17 +530,48 @@ export default function App({ initial, origin }: { initial: RadarData; origin: D
   }, []);
 
   // ---- Signing in (demo) -------------------------------------------------
-  function signInAs(p: Person | null) {
-    setSignInOpen(false);
-    if (serverMode) {
-      (p ? server.signIn(p.id) : server.signOut().then(() => null))
-        .then((who) => setMe(who))
-        .catch((err) => serverFailed('Signing in', err));
-      return;
-    }
+  function applySession(s: SessionInfo) {
+    setSession(s);
+    setMe(s.me ?? null);
+  }
+
+  /** After signing in: an employee is done; the admin goes on to pick someone to act as. */
+  function signedIn(s: SessionInfo) {
+    applySession(s);
+    setAccountView(s.isAdmin && !s.me ? 'act' : null);
+    refreshLog();
+  }
+
+  function signOut() {
+    server
+      .signOut()
+      .then(() => applySession({ isAdmin: false }))
+      .catch((err) => serverFailed('Signing out', err))
+      .finally(() => setAccountView(null));
+  }
+
+  /** The admin acts as someone (or stops). Also used by the "act as …" shortcuts. */
+  function actAs(p: Person | null) {
+    server
+      .actAs(p?.id ?? null)
+      .then((s) => {
+        applySession(s);
+        setAccountView(null);
+        refreshLog();
+      })
+      .catch((err) => serverFailed('Acting as', err));
+  }
+
+  /** Offline sample: no passwords to check, so pick a person. */
+  function pickOffline(p: Person | null) {
+    setAccountView(null);
     setMe(p);
     rememberPerson(p);
   }
+
+  // "Sign in as … / act as …" shortcuts on disabled buttons: only the admin (or the offline
+  // sample) can switch people; everyone else signs in as themselves.
+  const switchTo = !serverMode ? pickOffline : session?.isAdmin ? actAs : undefined;
 
   /** Offline the page is the only guard, so its handlers check the same rules as the buttons. */
   function allowed(permit: Permit, what: string): boolean {
@@ -868,18 +901,39 @@ export default function App({ initial, origin }: { initial: RadarData; origin: D
           <button className="ghost" onClick={reset}>
             Reset demo
           </button>
-          <button className={`signed-in ${me ? '' : 'primary'}`} onClick={() => setSignInOpen(true)} title="Demo sign-in: pick who you are">
+          <button
+            className={`signed-in ${me || session?.account ? '' : 'primary'}`}
+            onClick={() => setAccountView(serverMode && session?.account ? 'account' : 'signin')}
+            title={session?.isAdmin ? 'Admin: act as someone, or sign out' : me ? 'Your account' : 'Sign in'}
+          >
+            {session?.isAdmin && <span className="admin-badge">Admin</span>}
             {me ? (
               <>
+                {session?.isAdmin && 'as '}
                 <b>{me.name}</b> · {me.teamName}
               </>
+            ) : session?.isAdmin ? (
+              'pick someone'
             ) : (
               'Sign in'
             )}
           </button>
         </div>
       </header>
-      {signInOpen && <SignInDialog me={me} onPick={signInAs} onClose={() => setSignInOpen(false)} />}
+      {accountView && (
+        <AccountDialog
+          view={accountView}
+          serverMode={serverMode}
+          session={session}
+          me={me}
+          onSession={signedIn}
+          onActAs={actAs}
+          onSignOut={signOut}
+          onPickOffline={pickOffline}
+          onView={setAccountView}
+          onClose={() => setAccountView(null)}
+        />
+      )}
 
       <main ref={mainRef} style={{ '--split': `${splitPct}%` } as CSSProperties}>
         <section className="radar-panel">
@@ -1022,7 +1076,7 @@ export default function App({ initial, origin }: { initial: RadarData; origin: D
               onChange={makeUpstreamChange}
               onOpenAlerts={() => setTab('alerts')}
               me={me}
-              onSignInAs={signInAs}
+              onSignInAs={switchTo}
             />
           )}
 
@@ -1033,7 +1087,7 @@ export default function App({ initial, origin }: { initial: RadarData; origin: D
               sources={sources}
               onResolve={resolveAlert}
               me={me}
-              onSignInAs={signInAs}
+              onSignInAs={switchTo}
               onAsk={askOwner}
               onReply={replyToRequest}
               onRun={serverMode ? runAction : undefined}
@@ -1197,7 +1251,7 @@ function SimulateView({
   onChange: (actionId: string) => void;
   onOpenAlerts: () => void;
   me: Person | null;
-  onSignInAs: (p: Person) => void;
+  onSignInAs?: (p: Person) => void;
 }) {
   // One section per team that owns something or has a change to make.
   const teams = [...new Set([...sources.map((src) => src.owner), ...UPSTREAM_ACTIONS.map((a) => a.team)])].filter((team) =>
@@ -1232,9 +1286,13 @@ function SimulateView({
           {!permit.ok && member && (
             <p className="permit-note">
               {me ? `You are on ${me.teamName}; only the ${team} can change these.` : 'Sign in to make changes.'}{' '}
-              <button className="link" onClick={() => onSignInAs(member)}>
-                Sign in as {member.name} ({member.teamName})
-              </button>
+              {onSignInAs ? (
+                <button className="link" onClick={() => onSignInAs(member)}>
+                  Act as {member.name} ({member.teamName})
+                </button>
+              ) : (
+                `Sign in as someone on the ${team}.`
+              )}
             </p>
           )}
           <div className="actions">
@@ -1312,7 +1370,7 @@ interface AlertProps {
   onShow: (id: number) => void;
   shownId: number | null;
   me: Person | null;
-  onSignInAs: (p: Person) => void;
+  onSignInAs?: (p: Person) => void;
   onAsk: (id: number, kind: AlertRequest['kind'], text: string) => Promise<void>;
   onReply: (id: number, requestId: number, decision: 'answer' | 'approve' | 'reject', text: string) => Promise<void>;
   /** The agent's change runs. Undefined offline: they need the backend. */
@@ -1492,7 +1550,7 @@ function OwnerThread({ a, owner, me, affected, onAsk, onReply, onSignInAs }: {
   affected: string[];
   onAsk: AlertProps['onAsk'];
   onReply: AlertProps['onReply'];
-  onSignInAs: (p: Person) => void;
+  onSignInAs?: (p: Person) => void;
 }) {
   const [draft, setDraft] = useState(() => defaultQuestion(a));
   const [answer, setAnswer] = useState<Record<number, string>>({});
@@ -1596,9 +1654,13 @@ function OwnerThread({ a, owner, me, affected, onAsk, onReply, onSignInAs }: {
       {!isOwner && ownerPerson && a.requests.some((r) => r.status === 'open') && (
         <p className="fineprint">
           To answer as the owner:{' '}
-          <button className="link" onClick={() => onSignInAs(ownerPerson)}>
-            sign in as {ownerPerson.name} ({ownerPerson.teamName})
-          </button>
+          {onSignInAs ? (
+            <button className="link" onClick={() => onSignInAs(ownerPerson)}>
+              act as {ownerPerson.name} ({ownerPerson.teamName})
+            </button>
+          ) : (
+            `sign in as someone on the ${owner}.`
+          )}
         </p>
       )}
       {error && <p className="form-error">{error}</p>}
@@ -1735,9 +1797,9 @@ function AlertCard({
           {!decide.ok && (
             <p className="permit-note">
               {decide.why}{' '}
-              {affectedPerson && (
+              {affectedPerson && onSignInAs && (
                 <button className="link" onClick={() => onSignInAs(affectedPerson)}>
-                  Sign in as {affectedPerson.name} ({affectedPerson.teamName})
+                  Act as {affectedPerson.name} ({affectedPerson.teamName})
                 </button>
               )}
             </p>
@@ -1946,41 +2008,6 @@ function WorkflowList({ ticket, tickets, hits, onSelect }: { ticket: Ticket; tic
       </ol>
       <p className="fineprint">Bold: this ticket’s chain, everything before and after it. Faded: work that runs alongside it. Click any ticket to open it.</p>
     </div>
-  );
-}
-
-/** Demo sign-in: pick a fictional person. Production replaces this with the company's SSO. */
-function SignInDialog({ me, onPick, onClose }: { me: Person | null; onPick: (p: Person | null) => void; onClose: () => void }) {
-  return (
-    <Modal title="Sign in" onClose={onClose}>
-      <div className="card sign-in">
-        <h2>Who are you?</h2>
-        <p className="muted">
-          Demo sign-in: pick anyone. Everyone sees the same pages; your team decides which buttons work. In a real company you sign in with your
-          company account and your team comes from it.
-        </p>
-        {TEAM_LIST.map((team) => (
-          <section key={team.key} className="sign-in-team">
-            <h3>
-              {team.name} <span className="muted small">· {team.does}</span>
-            </h3>
-            <div className="people">
-              {PEOPLE.filter((p) => p.team === team.key).map((p) => (
-                <button key={p.id} className={me?.id === p.id ? 'active' : ''} onClick={() => onPick(p)}>
-                  <b>{p.name}</b>
-                  <span className="muted small">{p.role}</span>
-                </button>
-              ))}
-            </div>
-          </section>
-        ))}
-        {me && (
-          <button className="ghost" onClick={() => onPick(null)}>
-            Sign out
-          </button>
-        )}
-      </div>
-    </Modal>
   );
 }
 
