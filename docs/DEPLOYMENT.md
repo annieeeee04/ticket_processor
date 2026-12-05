@@ -24,6 +24,8 @@ release/0.2.0 ──PR merged──▶ ① CI ─▶ ② your approval ─▶ �
 every 30 minutes ─────────────────────────────────────────────────▶ ④ health
 
 Run workflow (version) ─────────────▶ ② your approval ─▶ ③ deploy ─▶ ④ health   (rollback)
+
+Run workflow (branch) ──▶ ① CI ─▶ ② your approval ─▶ ③ deploy ─▶ ④ health     (manual deploy)
 ```
 
 | Stage | Job | What it does |
@@ -55,7 +57,8 @@ Run workflow (version) ─────────────▶ ② your appro
 - **Deploy logs:** GitHub → **Actions → Pipeline** → the run.
 - **Uptime:** GitHub → **Actions → Pipeline**, the scheduled runs. Red means down or running an old version.
 - **Errors in production:** AWS Console → CloudWatch → Alarms → the stack's `ServerErrorAlarm`; CloudFront → the distribution → **Monitoring** for requests and error rates.
-- **Roll back:** Actions → Pipeline → **Run workflow**, enter the previous version (e.g. `0.1.0`), then approve it.
+- **Roll back:** Actions → Pipeline → **Run workflow**, enter the previous version (e.g. `0.1.0`) and leave *branch* empty, then approve it.
+- **Deploy a chosen branch by hand:** Actions → Pipeline → **Run workflow**, leave *version* empty and enter the branch (`main`, or a `feature/`, `fix/` or `release/` branch). CI runs on that branch first; then it waits for your approval like a release. It deploys as `<package.json version>-<branch>.<commit>` (e.g. `0.6.0-feature-change-runs.ab12cd3`), so the header and `/api/health` show it isn't a release; nothing is tagged or published, and the scheduled health check warns (but doesn't fail) until the next release replaces it.
 
 ## One-time setup
 
@@ -104,7 +107,7 @@ Until this is done, releases deploy the frontend only and the site shows the bun
    | `/ticket-radar/SESSION_SECRET` | SecureString | optional: signs the demo sign-in cookie (a long random string); without it one is derived from the database URL |
 
    The function reads them when it starts; nothing secret is stored in GitHub or in the template. Change one later and the next cold start picks it up (or re-run a release).
-3. **Turn on the backend.** CloudFormation → the `ticket-radar` stack → **Update** → **Replace current template** → upload `infra/cloudformation.yml`. Set `EnableApi` to `true`. `DemoWrites` (default `true`) lets visitors sign in as a fictional team member and decide ideas, simulate changes and reset the demo; set it to `false` for a read-only site. Set `AlertEmail` for the budget emails. Tick the IAM acknowledgement and update. The CloudFront change takes a few minutes.
+3. **Turn on the backend.** CloudFormation → the `ticket-radar` stack → **Update** → **Replace current template** → upload `infra/cloudformation.yml`. Set `EnableApi` to `true`. Set `EnableLive` to `true` to push changes to open pages over a WebSocket at `/live` instead of having them poll (pennies a month at demo traffic). `WatcherRate` (default `rate(1 hour)`) is the safety-net scan; changes made in the app are scanned at once. `DemoWrites` (default `true`) lets visitors sign in as a fictional team member and decide ideas, simulate changes and reset the demo; set it to `false` for a read-only site. Set `AlertEmail` for the budget emails. Tick the IAM acknowledgement and update. The CloudFront change takes a few minutes.
 4. **GitHub variable** `API_FUNCTION_NAME` = the stack output `ApiFunctionName`.
 5. **Ship a release.** The deploy uploads the API, runs `{"task": "migrate"}` (Alembic migrations; on an empty database it also loads the fictional demo data and ticket history), publishes the frontend, then checks that `/api/health` reports the new version with the database reachable. The page header switches from **Offline sample** to **API**.
 6. **Effort model (optional).** Add the same connection string as the repository secret `DATABASE_URL`, then run **Actions → Train effort model**. It also runs weekly. Without a model, evaluations use past projects' weeks.

@@ -34,7 +34,7 @@ from app.ticket_history import generate as generate_ticket_history
 
 SEED_FILE = SEED_DIR / "demo.json"
 SEEDED_TABLES = (
-    "events, decisions, evaluations, assumptions, ideas, "
+    "events, decisions, evaluations, assumptions, ideas, change_runs, "
     "alerts, catalog_snapshots, sim_actions, "
     "ticket_reads, ticket_dependencies, tickets, projects, source_columns, sources, past_projects, past_tickets"
 )

@@ -9,7 +9,7 @@ from app import access, events, queries
 from app.access import Person
 from app.config import SEED_DIR
 from app.schemas import AlertOut, UpstreamActionOut
-from app.tables import alerts, catalog_snapshots, sim_actions, source_columns, sources, tickets
+from app.tables import alerts, catalog_snapshots, change_runs, sim_actions, source_columns, sources, tickets
 from app.watcher import analyze_impact, diff_sources
 
 UPSTREAM_ACTIONS = {a["id"]: a for a in json.loads((SEED_DIR / "upstream.json").read_text())}
@@ -34,8 +34,20 @@ def take_snapshot(conn: Connection) -> None:
     conn.execute(insert(catalog_snapshots).values(catalog=current_catalog(conn)))
 
 
-def _alert_out(row) -> AlertOut:
+def _alert_out(row, conn: Connection | None = None) -> AlertOut:
+    """With `conn`, the alert's change runs come along (app/runs.py)."""
+    runs = []
+    if conn is not None:
+        from app.runs import run_out
+
+        runs = [
+            run_out(r)
+            for r in conn.execute(
+                select(change_runs).where(change_runs.c.alert_id == row.id).order_by(change_runs.c.id)
+            )
+        ]
     return AlertOut(
+        runs=runs,
         id=row.id,
         change=row.change,
         level=row.level,
@@ -52,7 +64,22 @@ def _alert_out(row) -> AlertOut:
 
 
 def list_alerts(conn: Connection) -> list[AlertOut]:
-    return [_alert_out(r) for r in conn.execute(select(alerts).order_by(alerts.c.id.desc()))]
+    from app.runs import runs_by_alert
+
+    by_alert = runs_by_alert(conn)
+    out = []
+    for r in conn.execute(select(alerts).order_by(alerts.c.id.desc())):
+        a = _alert_out(r)
+        a.runs = by_alert.get(r.id, [])
+        out.append(a)
+    return out
+
+
+def get_alert(conn: Connection, alert_id: int) -> AlertOut:
+    row = conn.execute(select(alerts).where(alerts.c.id == alert_id)).one_or_none()
+    if row is None:
+        raise LookupError(f"No alert {alert_id}")
+    return _alert_out(row, conn)
 
 
 def scan(conn: Connection) -> list[AlertOut]:
@@ -178,7 +205,7 @@ def resolve(
             subject_type="alert",
             subject_id=alert_id,
         )
-    return _alert_out(conn.execute(select(alerts).where(alerts.c.id == alert_id)).one())
+    return _alert_out(conn.execute(select(alerts).where(alerts.c.id == alert_id)).one(), conn)
 
 
 # ── Talking to the owner ────────────────────────────────────────────────────────
@@ -221,7 +248,7 @@ def add_request(conn: Connection, alert_id: int, person: Person, kind: str, text
         subject_id=alert_id,
         person=person.label,
     )
-    return _alert_out(conn.execute(select(alerts).where(alerts.c.id == alert_id)).one())
+    return _alert_out(conn.execute(select(alerts).where(alerts.c.id == alert_id)).one(), conn)
 
 
 def reply(
@@ -281,7 +308,7 @@ def reply(
             f"Updated the suggestions on {', '.join(row.direct)} with the approved fix. No code was changed.",
             **ref,
         )
-    return _alert_out(conn.execute(select(alerts).where(alerts.c.id == alert_id)).one())
+    return _alert_out(conn.execute(select(alerts).where(alerts.c.id == alert_id)).one(), conn)
 
 
 # ── Demo: the simulated upstream team ───────────────────────────────────────────

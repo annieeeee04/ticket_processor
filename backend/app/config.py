@@ -35,6 +35,9 @@ class Settings(BaseSettings):
     # reset) are off unless explicitly enabled. scripts/dev.py turns them on locally. With them
     # on, each write also checks the signed-in person's team (app/access.py).
     demo_writes: bool = False
+    # API Gateway's WebSocket management endpoint (https://<id>.execute-api.<region>.amazonaws.com/live),
+    # set by the stack when EnableLive is on. Empty = nothing is pushed (app/live.py).
+    live_endpoint: str = ""
     # Signs the demo sign-in cookie. Empty = derived from DATABASE_URL (see app/access.py).
     session_secret: str = ""
 

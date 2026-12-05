@@ -1,16 +1,16 @@
-"""The scheduled watcher.
+"""The watcher's scan.
 
-In AWS, EventBridge Scheduler invokes `scheduled_scan` every 15 minutes (infra comes with
-the backend deploy). Locally: `uv run python -m app.jobs`. While the radar page is open it
-also calls POST /api/watcher/scan every few seconds, which runs this same function, so the
-demo doesn't have to wait 15 minutes; with nobody watching, the database can sleep.
+It runs when something changes: a change made through the API is scanned for in the same
+request (main.py), and a real catalog's own change events would call the scan task the same
+way. EventBridge Scheduler also runs `scheduled_scan` every hour as a safety net. Open pages
+don't poll it: new alerts are pushed to them (app/live.py). Locally: `uv run python -m app.jobs`.
 """
 
 import logging
 
 from sqlalchemy import Engine, func, select
 
-from app import alerting, events, queries, slack
+from app import alerting, events, live, queries, slack
 from app.db import get_engine
 from app.schemas import ScanOut
 
@@ -37,7 +37,18 @@ def run_scan(engine: Engine) -> ScanOut:
                 events.log(
                     conn, "system", "slack.sent", text, via="slack", subject_type="alert", subject_id=a.id
                 )
+    if created:
+        push(engine, "alerts", "log", "sources")
     return ScanOut(scanned_at=scanned_at, alerts=created, sources=catalog)
+
+
+def push(engine: Engine, *what: str) -> None:
+    """Tell open pages what changed. Never fails the request that caused it."""
+    try:
+        with engine.begin() as conn:
+            live.broadcast(conn, what)
+    except Exception as err:  # noqa: BLE001
+        log.warning("Push failed: %s", err)
 
 
 def scheduled_scan(event=None, context=None) -> dict:

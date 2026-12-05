@@ -83,3 +83,12 @@ def change(client: TestClient, action_id: str):
     action = _UPSTREAM.get(action_id)
     sign_in(client, OWNER_PERSON[action["team"]] if action else "lena")
     return client.post(f"/api/sim/upstream/{action_id}")
+
+
+def changed(client: TestClient, action_id: str) -> list[dict]:
+    """Make the change as its owner and return the alerts it raised. The API scans right after
+    a change (event-driven), so there is no separate scan to wait for."""
+    before = max((a["id"] for a in client.get("/api/alerts").json()), default=0)
+    res = change(client, action_id)
+    assert res.status_code == 200, res.text
+    return [a for a in client.get("/api/alerts").json() if a["id"] > before][::-1]

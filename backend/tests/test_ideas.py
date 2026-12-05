@@ -11,7 +11,7 @@ from sqlalchemy.exc import DBAPIError
 from app.config import REPO_ROOT, settings
 from app.seed import load_seed, seed
 from app.tables import events
-from tests.conftest import change, sign_in
+from tests.conftest import changed, sign_in
 
 SEED_IDEAS = json.loads((REPO_ROOT / "seed" / "ideas.json").read_text())
 CASES = json.loads((REPO_ROOT / "seed" / "evaluate-cases.json").read_text())["cases"]
@@ -89,8 +89,7 @@ def test_go_publishes_the_tickets_and_the_watcher_sees_them(demo: TestClient):
     )
 
     # Dropping usage_events.feature now breaks the published usage-alert tickets.
-    change(demo, "drop-feature")
-    alert = demo.post("/api/watcher/scan").json()["alerts"][0]
+    alert = changed(demo, "drop-feature")[0]
     assert alert["level"] == 3 and alert["direct"] == ["DPLAT-10001", "DATA-10002"]
     sign_in(demo, "maya")
 
@@ -147,8 +146,7 @@ def test_submitting_a_new_idea(demo: TestClient):
 
 
 def test_activity_log_is_newest_first_and_append_only(demo: TestClient, engine: Engine):
-    change(demo, "rename-amount")
-    demo.post("/api/watcher/scan")
+    changed(demo, "rename-amount")
     log = demo.get("/api/events").json()
     assert [e["kind"] for e in log[:3]] == ["alert.traced", "alert.detected", "upstream.changed"]
     assert log[-1]["kind"] == "demo.loaded"
@@ -159,8 +157,7 @@ def test_activity_log_is_newest_first_and_append_only(demo: TestClient, engine: 
 
 
 def test_alert_actions_are_logged_with_where_they_came_from(demo: TestClient):
-    change(demo, "migrate-orders")
-    alert = demo.post("/api/watcher/scan").json()["alerts"][0]
+    alert = changed(demo, "migrate-orders")[0]
     sign_in(demo, "raj")
     demo.post(f"/api/alerts/{alert['id']}/resolve", json={"action": "hold"})
     held = demo.get("/api/events").json()[0]

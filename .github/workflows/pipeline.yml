@@ -4,6 +4,9 @@
 #   release/<x.y.z> PR merged:     test ─ backend ─ docker ─▶ [your approval] ─▶ deploy ─▶ health ─▶ publish
 #   Every 30 minutes:              health                                     (is production up?)
 #   Run workflow with a version:   [your approval] ─▶ deploy ─▶ health          (rollback)
+#   Run workflow with a branch:    test ─ backend ─ docker ─▶ [your approval] ─▶ deploy ─▶ health
+#                                  (a manual deploy of a chosen branch, e.g. to try it on production;
+#                                   its version is <package.json>-<branch>.<commit>, nothing is tagged)
 #
 # Each stage starts only when the one before it succeeded. The approval gate is the
 # `production` environment's required reviewer: the deploy job waits there until you
@@ -21,8 +24,13 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Released version to redeploy, e.g. 0.2.0 (rollback)'
-        required: true
+        description: 'Rollback: a released version to redeploy, e.g. 0.2.0. Leave empty to deploy a branch.'
+        required: false
+        default: ''
+      branch:
+        description: 'Manual deploy: the branch to test and deploy, e.g. feature/change-runs or main. Leave empty for a rollback.'
+        required: false
+        default: ''
 
 concurrency:
   group: pipeline-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
@@ -70,13 +78,14 @@ jobs:
     if: >-
       (github.event_name == 'pull_request' && github.event.action != 'closed') ||
       github.event_name == 'push' ||
-      (github.event.action == 'closed' && github.event.pull_request.merged && startsWith(github.event.pull_request.head.ref, 'release/'))
+      (github.event.action == 'closed' && github.event.pull_request.merged && startsWith(github.event.pull_request.head.ref, 'release/')) ||
+      (github.event_name == 'workflow_dispatch' && inputs.branch != '')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
         with:
           # After a merge, test exactly what landed on main.
-          ref: ${{ github.event.pull_request.merged && github.event.pull_request.merge_commit_sha || '' }}
+          ref: ${{ github.event.pull_request.merged && github.event.pull_request.merge_commit_sha || inputs.branch || '' }}
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -93,7 +102,8 @@ jobs:
     if: >-
       (github.event_name == 'pull_request' && github.event.action != 'closed') ||
       github.event_name == 'push' ||
-      (github.event.action == 'closed' && github.event.pull_request.merged && startsWith(github.event.pull_request.head.ref, 'release/'))
+      (github.event.action == 'closed' && github.event.pull_request.merged && startsWith(github.event.pull_request.head.ref, 'release/')) ||
+      (github.event_name == 'workflow_dispatch' && inputs.branch != '')
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -117,7 +127,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.pull_request.merged && github.event.pull_request.merge_commit_sha || '' }}
+          ref: ${{ github.event.pull_request.merged && github.event.pull_request.merge_commit_sha || inputs.branch || '' }}
       - uses: astral-sh/setup-uv@v5
         with:
           enable-cache: true
@@ -155,12 +165,13 @@ jobs:
     if: >-
       (github.event_name == 'pull_request' && github.event.action != 'closed') ||
       github.event_name == 'push' ||
-      (github.event.action == 'closed' && github.event.pull_request.merged && startsWith(github.event.pull_request.head.ref, 'release/'))
+      (github.event.action == 'closed' && github.event.pull_request.merged && startsWith(github.event.pull_request.head.ref, 'release/')) ||
+      (github.event_name == 'workflow_dispatch' && inputs.branch != '')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.pull_request.merged && github.event.pull_request.merge_commit_sha || '' }}
+          ref: ${{ github.event.pull_request.merged && github.event.pull_request.merge_commit_sha || inputs.branch || '' }}
       - uses: docker/setup-buildx-action@v3
       - uses: docker/build-push-action@v6
         with:
@@ -183,12 +194,14 @@ jobs:
   deploy:
     name: Deploy to production
     needs: [test, backend, docker]
-    # Release merge: only after CI passed. Rollback (manual run): CI is skipped on purpose.
+    # Release merge and manual branch deploy: only after CI passed on that code.
+    # Rollback (manual run with a version): CI is skipped on purpose, the version was tested.
     if: >-
       !cancelled() && (
-        (github.event.action == 'closed' && github.event.pull_request.merged && startsWith(github.event.pull_request.head.ref, 'release/') &&
+        (((github.event.action == 'closed' && github.event.pull_request.merged && startsWith(github.event.pull_request.head.ref, 'release/')) ||
+          (github.event_name == 'workflow_dispatch' && inputs.branch != '')) &&
           needs.test.result == 'success' && needs.backend.result == 'success' && needs.docker.result == 'success') ||
-        github.event_name == 'workflow_dispatch'
+        (github.event_name == 'workflow_dispatch' && inputs.version != '' && inputs.branch == '')
       )
     runs-on: ubuntu-latest
     environment:
@@ -201,7 +214,7 @@ jobs:
       contents: read
       id-token: write # sign in to AWS with OIDC, no stored keys
     outputs:
-      version: ${{ steps.v.outputs.version }}
+      version: ${{ steps.final.outputs.version }}
       kind: ${{ steps.v.outputs.kind }}
     env:
       AWS_REGION: ${{ vars.AWS_REGION }}
@@ -217,9 +230,18 @@ jobs:
           HEAD_REF: ${{ github.event.pull_request.head.ref }}
           MERGE_SHA: ${{ github.event.pull_request.merge_commit_sha }}
           INPUT_VERSION: ${{ inputs.version }}
+          INPUT_BRANCH: ${{ inputs.branch }}
         run: |
           set -euo pipefail
-          if [[ "$EVENT" == "workflow_dispatch" ]]; then
+          if [[ "$EVENT" == "workflow_dispatch" && -n "$INPUT_BRANCH" ]]; then
+            if [[ -n "$INPUT_VERSION" ]]; then
+              echo "::error::Give either a version (rollback) or a branch (manual deploy), not both."; exit 1
+            fi
+            if [[ ! "$INPUT_BRANCH" =~ ^(main|(feature|fix|release)/[a-z0-9._-]+)$ ]]; then
+              echo "::error::'$INPUT_BRANCH' is not main or a feature/, fix/ or release/ branch."; exit 1
+            fi
+            version="0.0.0"; ref="$INPUT_BRANCH"; kind=manual   # the real version is set after checkout
+          elif [[ "$EVENT" == "workflow_dispatch" ]]; then
             version="$INPUT_VERSION"; ref="v$INPUT_VERSION"; kind=rollback
           else
             version="${HEAD_REF#release/}"; ref="$MERGE_SHA"; kind=release
@@ -241,9 +263,22 @@ jobs:
           ref: ${{ steps.v.outputs.ref }}
 
       - name: Version in package.json matches
+        id: final
+        env:
+          KIND: ${{ steps.v.outputs.kind }}
+          REF: ${{ steps.v.outputs.ref }}
         run: |
+          set -euo pipefail
           pkg="$(node -p "require('./package.json').version")"
-          [[ "$pkg" == "${{ steps.v.outputs.version }}" ]] || { echo "::error::package.json says $pkg"; exit 1; }
+          if [[ "$KIND" == "manual" ]]; then
+            # Not a release: say so in the version everyone sees (header, /health.json, /api/health).
+            version="$pkg-$(echo "$REF" | tr '/' '-').$(git rev-parse --short=7 HEAD)"
+            echo "Manual deploy of \`$REF\` as **$version**. Nothing is tagged; the next release replaces it." >> "$GITHUB_STEP_SUMMARY"
+          else
+            [[ "$pkg" == "${{ steps.v.outputs.version }}" ]] || { echo "::error::package.json says $pkg"; exit 1; }
+            version="$pkg"
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
 
       - uses: actions/setup-node@v4
         with:
@@ -251,7 +286,7 @@ jobs:
           cache: npm
       - run: npm ci
       - name: Build
-        run: GITHUB_SHA="$(git rev-parse HEAD)" npm run build
+        run: APP_VERSION="${{ steps.final.outputs.version }}" GITHUB_SHA="$(git rev-parse HEAD)" npm run build
 
       - name: Sign in to AWS
         uses: aws-actions/configure-aws-credentials@v4
@@ -276,7 +311,7 @@ jobs:
         if: steps.api.outputs.deploy == 'true'
       - name: Build the Lambda package
         if: steps.api.outputs.deploy == 'true'
-        run: python3 backend/scripts/build_lambda.py --version "${{ steps.v.outputs.version }}" --commit "$(git rev-parse HEAD)"
+        run: python3 backend/scripts/build_lambda.py --version "${{ steps.final.outputs.version }}" --commit "$(git rev-parse HEAD)"
       - name: Upload the API code
         if: steps.api.outputs.deploy == 'true'
         run: |
@@ -351,6 +386,9 @@ jobs:
             echo "| Expected | ${want:-any} |"
           } >> "$GITHUB_STEP_SUMMARY"
           [[ "$status" == "ok" ]] || { echo "::error::$SITE_URL/health.json is not ok"; exit 1; }
+          if [[ -z "$DEPLOYED" && "$live" == "$want-"* ]]; then
+            echo "::warning::Production runs a manual deploy ($live) on top of $want."; exit 0
+          fi
           if [[ -n "$want" && "$live" != "$want" ]]; then
             echo "::error::Production runs $live, expected $want"; exit 1
           fi

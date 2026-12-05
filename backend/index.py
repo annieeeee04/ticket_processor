@@ -2,6 +2,8 @@
 
 - API Gateway requests (everything under /api) go to FastAPI through Mangum;
 - {"task": "scan"} is the watcher's schedule (EventBridge Scheduler, every 15 minutes);
+- WebSocket events from API Gateway (/live) keep the list of open pages that changes are
+  pushed to (app/live.py);
 - {"task": "migrate"} is called by the release pipeline after uploading new code: it applies
   Alembic migrations, loads the fictional demo data into an empty database, and returns the
   version that is now live.
@@ -15,6 +17,7 @@ from typing import Any
 
 from sqlalchemy import func, select
 
+from app import live
 from app.config import BACKEND_DIR, settings
 from app.db import get_engine
 from app.jobs import scheduled_scan
@@ -60,6 +63,8 @@ def migrate() -> dict[str, Any]:
 
 def handler(event: Any, context: Any) -> Any:
     task = event.get("task") if isinstance(event, dict) else None
+    if task is None and isinstance(event, dict) and event.get("requestContext", {}).get("eventType"):
+        return live.handle(event, get_engine())  # WebSocket: CONNECT, DISCONNECT, MESSAGE
     if task is None:
         return api_handler(event, context)
     if task == "scan":

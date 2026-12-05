@@ -5,6 +5,8 @@ import {
   type ClaudeBudget,
   type DataOrigin,
   type AlertRequest,
+  type ChangeRun,
+  type RunStep,
   type ServerAlert,
   type ServerEffort,
   type ServerEvent,
@@ -12,7 +14,7 @@ import {
   type ServerModel,
   type ServerUpstreamAction,
 } from './api';
-import { applyUpstream, AREA_ORDER, AREA_SHORT, chainOf, IDEAS, UPSTREAM_ACTIONS, type Idea, type RadarData, type Source, type Ticket } from './data';
+import { applyUpstream, AREA_ORDER, AREA_SHORT, chainOf, IDEAS, keyNumber, UPSTREAM_ACTIONS, type Idea, type RadarData, type Source, type Ticket } from './data';
 import {
   affectedOnly,
   affectedTeams,
@@ -51,6 +53,7 @@ interface Alert {
   latencySec: number | null;
   resolvedBy?: string;
   requests: AlertRequest[];
+  runs: ChangeRun[];
 }
 
 const SCAN_SECONDS = 3;
@@ -91,6 +94,7 @@ function fromServer(a: ServerAlert): Alert {
     latencySec: a.latencySec ?? null,
     resolvedBy: a.resolvedBy,
     requests: a.requests ?? [],
+    runs: a.runs ?? [],
   };
 }
 
@@ -138,6 +142,9 @@ export default function App({ initial, origin }: { initial: RadarData; origin: D
   const [tickets, setTickets] = useState<Ticket[]>(initial.tickets);
   const [sources, setSources] = useState<Source[]>(initial.sources);
   const [alerts, setAlerts] = useState<Alert[]>([]);
+  const alertsRef = useRef(alerts);
+  alertsRef.current = alerts;
+  const loadedRef = useRef(false); // the first load from the server is done: later new alerts are news
   const [fixNotes, setFixNotes] = useState<Record<string, string>>({});
   const [applied, setApplied] = useState<Record<string, { at: string; alertId?: number }>>({});
   const [log, setLog] = useState<LogEntry[]>(() => initialLog(initial.sources.length, origin));
@@ -247,7 +254,6 @@ export default function App({ initial, origin }: { initial: RadarData; origin: D
   // offline sample, the same logic (src/watcher.ts) runs here in the browser.
   const serverMode = origin === 'api';
   const [serverReadOnly, setServerReadOnly] = useState(false);
-  const scanInFlight = useRef(false);
 
   function announce(created: Alert[]) {
     for (const a of serverMode ? [] : created) {
@@ -346,25 +352,103 @@ export default function App({ initial, origin }: { initial: RadarData; origin: D
     addLog({ actor: 'system', text: `${what} failed: ${err instanceof Error ? err.message : String(err)}` });
   }
 
-  function scanOnServer() {
-    if (scanInFlight.current || serverReadOnly) return;
-    scanInFlight.current = true;
-    server
-      .scan()
-      .then((res) => {
-        setLastScan(timeOf(res.scannedAt));
-        setSources(res.sources);
-        if (res.alerts.length) {
-          announce(res.alerts.map(fromServer));
-          refreshLog();
-          return server.upstreamActions().then((list) => setApplied(appliedFromServer(list)));
-        }
-      })
-      .catch((err) => serverFailed('Scan', err))
-      .finally(() => {
-        scanInFlight.current = false;
-      });
+  // ---- Staying in sync with the server -----------------------------------
+  // The page doesn't poll the watcher. The server scans as soon as a change is made and
+  // pushes "what changed" over a WebSocket (/live, see backend/app/live.py); the page then
+  // fetches only that. Without /live (locally, or EnableLive off) it checks once a minute,
+  // and only while the tab is visible.
+  const [live, setLive] = useState<'live' | 'polling'>('polling');
+  const liveRef = useRef(live);
+  liveRef.current = live;
+
+  function syncFromServer(what: string[]) {
+    const all = what.includes('all');
+    const has = (k: string) => all || what.includes(k);
+    setLastScan(now());
+    if (has('alerts'))
+      server
+        .alerts()
+        .then((stored) => {
+          const known = new Set(alertsRef.current.map((a) => a.id));
+          const fresh = stored.filter((a) => !known.has(a.id));
+          setAlerts(stored.map(fromServer));
+          const notes: Record<string, string> = {};
+          for (const a of stored) if (a.status === 'approved') for (const id of a.direct) notes[id] ??= a.fix;
+          setFixNotes(notes);
+          if (loadedRef.current && fresh.some((a) => a.level > 1)) setTab('alerts');
+        })
+        .catch(() => {});
+    if (has('sources') || has('tickets'))
+      server
+        .radar()
+        .then((r) => {
+          setSources(r.sources);
+          setTickets(r.tickets);
+        })
+        .catch(() => {});
+    if (has('sim')) server.upstreamActions().then((list) => setApplied(appliedFromServer(list)), () => {});
+    if (has('ideas'))
+      server
+        .ideas()
+        .then((stored) => {
+          setIdeaList(stored.map(toIdea));
+          setConfirmed(Object.fromEntries(stored.map((i) => [i.id, i.assumptions.map((a) => a.confirmed)])));
+          setDecisions(Object.fromEntries(stored.flatMap((i) => (i.decision ? [[i.id, i.decision]] : []))));
+        })
+        .catch(() => {});
+    if (has('log')) refreshLog();
   }
+  const syncRef = useRef(syncFromServer);
+  syncRef.current = syncFromServer;
+
+  useEffect(() => {
+    if (!serverMode) return;
+    let socket: WebSocket | null = null;
+    let retry = 2000;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let stopped = false;
+    const connect = () => {
+      if (stopped || document.visibilityState !== 'visible') return;
+      socket = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/live`);
+      socket.onopen = () => {
+        retry = 2000;
+        setLive('live');
+      };
+      socket.onmessage = (e) => {
+        try {
+          const msg = JSON.parse(e.data) as { type: string; what: string[] };
+          if (msg.type === 'changed') syncRef.current(msg.what);
+        } catch {
+          // not ours: ignore
+        }
+      };
+      socket.onclose = () => {
+        setLive('polling');
+        socket = null;
+        // API Gateway closes idle sockets after 10 minutes: reconnect, backing off up to a minute.
+        timer = setTimeout(connect, retry);
+        retry = Math.min(retry * 2, 60000);
+      };
+    };
+    const onVisible = () => {
+      if (document.visibilityState !== 'visible') return;
+      syncRef.current(['alerts', 'sources', 'sim', 'log']); // catch up on what happened while hidden
+      if (!socket) connect();
+    };
+    // Fallback: once a minute while visible and not connected.
+    const poll = setInterval(() => {
+      if (document.visibilityState === 'visible' && liveRef.current !== 'live') syncRef.current(['alerts', 'sources', 'sim', 'log']);
+    }, 60000);
+    connect();
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      stopped = true;
+      clearTimeout(timer);
+      clearInterval(poll);
+      document.removeEventListener('visibilitychange', onVisible);
+      socket?.close();
+    };
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Coming back to the page: alerts and simulated changes are stored on the server.
   useEffect(() => {
@@ -372,6 +456,7 @@ export default function App({ initial, origin }: { initial: RadarData; origin: D
     Promise.all([server.alerts(), server.upstreamActions(), server.ideas(), server.events()])
       .then(([stored, actions, storedIdeas, log]) => {
         setAlerts(stored.map(fromServer));
+        loadedRef.current = true;
         setApplied(appliedFromServer(actions));
         setIdeaList(storedIdeas.map(toIdea));
         setEfforts(Object.fromEntries(storedIdeas.map((i) => [i.id, i.evaluation?.effort])));
@@ -390,7 +475,7 @@ export default function App({ initial, origin }: { initial: RadarData; origin: D
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   function scan() {
-    if (serverMode) return scanOnServer();
+    if (serverMode) return; // the server scans on change and pushes; see syncFromServer
     setLastScan(now());
     const prev = snapshotRef.current;
     const next = sourcesRef.current;
@@ -414,6 +499,7 @@ export default function App({ initial, origin }: { initial: RadarData; origin: D
         detectedAt: now(),
         latencySec: latency,
         requests: [],
+        runs: [],
       };
       created.push(alert);
       for (const p of pending) appliedUpdates[p.actionId] = alert.id;
@@ -470,7 +556,8 @@ export default function App({ initial, origin }: { initial: RadarData; origin: D
         .makeUpstreamChange(actionId)
         .then((list) => {
           setApplied(appliedFromServer(list));
-          refreshLog();
+          // The server already scanned. With /live connected the push brings the rest.
+          if (liveRef.current !== 'live') syncFromServer(['alerts', 'sources', 'log']);
         })
         .catch((err) => serverFailed('Upstream change', err));
       return;
@@ -700,6 +787,14 @@ export default function App({ initial, origin }: { initial: RadarData; origin: D
     return Promise.resolve();
   }
 
+  // ---- The agent applies a fix, step by step -----------------------------
+  function runAction(job: () => Promise<ServerAlert>): Promise<void> {
+    return job().then((stored) => {
+      setAlerts((all) => all.map((a) => (a.id === stored.id ? fromServer(stored) : a)));
+      syncFromServer(['tickets', 'log']); // steps may change tickets' reads and suggestions
+    });
+  }
+
   function reset() {
     if (serverMode) {
       server
@@ -754,14 +849,18 @@ export default function App({ initial, origin }: { initial: RadarData; origin: D
             className="watcher"
             title={
               serverMode
-                ? 'The server watcher compares every table with its last snapshot; this page asks it to scan while open'
+                ? live === 'live'
+                  ? 'The server scans as soon as a table changes and pushes the result to this page (no polling)'
+                  : 'The server scans as soon as a table changes; this page checks for news once a minute while visible'
                 : 'The watcher (in this browser) compares every table with its last snapshot'
             }
           >
-            <i className={!serverReadOnly && countdown === SCAN_SECONDS ? 'blink' : ''} />
-            {serverReadOnly
-              ? 'Watcher · on the server schedule'
-              : `${serverMode ? 'Server watcher' : 'Watcher'} · last scan ${lastScan} · next in ${countdown}s`}
+            <i className={serverMode ? (live === 'live' ? 'on' : '') : countdown === SCAN_SECONDS ? 'blink' : ''} />
+            {serverMode
+              ? live === 'live'
+                ? `Server watcher · live · updated ${lastScan}`
+                : `Server watcher · checks every minute · updated ${lastScan}`
+              : `Watcher · last scan ${lastScan} · next in ${countdown}s`}
           </span>
           <button onClick={() => setTab('simulate')} disabled={serverReadOnly} title="Demo: play one of the teams and change a table or service it owns">
             Simulate a team’s change
@@ -937,12 +1036,13 @@ export default function App({ initial, origin }: { initial: RadarData; origin: D
               onSignInAs={signInAs}
               onAsk={askOwner}
               onReply={replyToRequest}
+              onRun={serverMode ? runAction : undefined}
               shownId={shownAlertId}
               onShow={(id) => setShownAlertId((cur) => (cur === id ? null : id))}
             />
           )}
 
-          {tab === 'details' && <DetailsView id={selected} tickets={shownTickets} sources={sources} hits={hits} fixNotes={fixNotes} />}
+          {tab === 'details' && <DetailsView id={selected} tickets={shownTickets} sources={sources} hits={hits} fixNotes={fixNotes} onSelect={select} />}
 
           {tab === 'log' && (
             <ActivityLog
@@ -1215,6 +1315,149 @@ interface AlertProps {
   onSignInAs: (p: Person) => void;
   onAsk: (id: number, kind: AlertRequest['kind'], text: string) => Promise<void>;
   onReply: (id: number, requestId: number, decision: 'answer' | 'approve' | 'reject', text: string) => Promise<void>;
+  /** The agent's change runs. Undefined offline: they need the backend. */
+  onRun?: (job: () => Promise<ServerAlert>) => Promise<void>;
+}
+
+const STEP_ICON: Record<RunStep['status'], string> = { pending: '○', done: '✓', skipped: '–', failed: '✕' };
+const RUN_WORD: Record<ChangeRun['status'], string> = {
+  planned: 'Planned: nothing done yet',
+  running: 'In progress',
+  done: 'Done',
+  stopped: 'Stopped',
+};
+
+/** What the agent filed, or will file, on an internal platform: the form as it was filled. */
+function FormSnapshot({ step }: { step: RunStep }) {
+  const ev = step.result?.evidence;
+  const fields = ev?.fields ?? step.fields ?? [];
+  return (
+    <div className={`form-snapshot ${ev ? 'filed' : 'planned'}`}>
+      <div className="snapshot-bar">
+        <span className="dots" aria-hidden>
+          ● ● ●
+        </span>
+        <span className="snapshot-url">{ev?.url ?? 'internal platform'}</span>
+      </div>
+      <div className="snapshot-body">
+        <div className="snapshot-title">{ev?.platform ?? step.title}</div>
+        {fields.map((f) => (
+          <div key={f.label} className="snapshot-field">
+            <span>{f.label}</span>
+            <span className="snapshot-value">{f.value || '—'}</span>
+          </div>
+        ))}
+        {ev && (
+          <div className="snapshot-foot">
+            <span className="snapshot-submit">{ev.submit}</span>
+            <span className="snapshot-id">Filed as {ev.requestId}</span>
+          </div>
+        )}
+      </div>
+      <div className="fineprint">
+        {ev ? `How: ${ev.how.join(' → ')}. ` : 'Will be filled like this. '}
+        Fictional platform: the form as the agent filled it stands in for a screenshot.
+      </div>
+    </div>
+  );
+}
+
+/** The agent applies the fix: it shows every step first, then does them all or one at a time. */
+function AgentRun({ a, me, affected, onRun }: { a: Alert; me: Person | null; affected: string[]; onRun?: AlertProps['onRun'] }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [open, setOpen] = useState<number | null>(null);
+  const permit = affectedOnly(me, affected, 'let the agent apply the fix');
+  const run = a.runs[a.runs.length - 1];
+  const next = run?.steps.find((s) => s.status === 'pending');
+  const finished = run ? run.steps.filter((s) => s.status !== 'pending').length : 0;
+
+  function go(job: () => Promise<ServerAlert>) {
+    if (!onRun) return;
+    setBusy(true);
+    setError(null);
+    onRun(job)
+      .catch((err) => setError(err instanceof Error ? err.message : String(err)))
+      .finally(() => setBusy(false));
+  }
+
+  return (
+    <div className="agent-run">
+      <h3>Let the agent apply the fix</h3>
+      {!onRun ? (
+        <p className="fineprint">Needs the backend (see the README): the agent records each step on the server.</p>
+      ) : !run || run.status === 'stopped' ? (
+        <>
+          <p className="muted small">
+            The agent plans the steps from a playbook for this kind of change (no AI call, so no cost) and shows them first. Nothing happens until
+            you approve, all at once or one step at a time. No code is changed.
+          </p>
+          <button className="primary" disabled={busy || !permit.ok} title={permit.why} onClick={() => go(() => server.startRun(a.id))}>
+            {run ? 'Plan again' : 'Plan the steps'}
+          </button>
+        </>
+      ) : null}
+      {run && (
+        <div className={`run run-${run.status}`}>
+          <div className="run-head">
+            <b>{RUN_WORD[run.status]}</b>
+            <span className="muted small">
+              Planned by the agent for {run.createdBy} · {finished} of {run.steps.length} steps
+            </span>
+          </div>
+          <div className="run-progress" aria-label={`${finished} of ${run.steps.length} steps`}>
+            <span style={{ width: `${(finished / run.steps.length) * 100}%` }} />
+          </div>
+          <ol className="run-steps">
+            {run.steps.map((st) => (
+              <li key={st.n} className={`run-step ${st.status} ${next?.n === st.n ? 'next' : ''}`}>
+                <div className="run-step-head">
+                  <span className="step-icon">{STEP_ICON[st.status]}</span>
+                  <span className={`step-kind kind-${st.kind}`}>{st.kind === 'platform' ? 'Platform' : st.kind === 'notify' ? 'Slack' : 'Radar'}</span>
+                  <span className="step-title">{st.title}</span>
+                  {st.kind === 'platform' && (
+                    <button className="link" onClick={() => setOpen(open === st.n ? null : st.n)}>
+                      {open === st.n ? 'Hide form' : st.result?.evidence ? 'See what was filed' : 'Preview the form'}
+                    </button>
+                  )}
+                </div>
+                {st.result && (
+                  <p className="step-result">
+                    {st.result.text}
+                    {st.by && <span className="muted small"> · approved by {st.by}</span>}
+                  </p>
+                )}
+                {st.status === 'skipped' && <p className="step-result muted">Skipped by {st.by}.</p>}
+                {open === st.n && <FormSnapshot step={st} />}
+                {next?.n === st.n && run.status !== 'stopped' && (
+                  <div className="buttons step-buttons">
+                    <button disabled={busy || !permit.ok} title={permit.why} onClick={() => go(() => server.runStep(run.id, 'run', st.n))}>
+                      Approve this step
+                    </button>
+                    <button className="ghost" disabled={busy || !permit.ok} title={permit.why} onClick={() => go(() => server.runStep(run.id, 'skip', st.n))}>
+                      Skip
+                    </button>
+                  </div>
+                )}
+              </li>
+            ))}
+          </ol>
+          {next && run.status !== 'stopped' && (
+            <div className="buttons">
+              <button className="primary" disabled={busy || !permit.ok} title={permit.why} onClick={() => go(() => server.runStep(run.id, 'all'))}>
+                {busy ? 'Working…' : 'Approve all remaining steps'}
+              </button>
+              <button className="ghost" disabled={busy || !permit.ok} title={permit.why} onClick={() => go(() => server.stopRun(run.id))}>
+                Stop
+              </button>
+            </div>
+          )}
+          {!permit.ok && me && <p className="fineprint">{permit.why}</p>}
+        </div>
+      )}
+      {error && <p className="form-error">{error}</p>}
+    </div>
+  );
 }
 
 /** A first draft of the question, so asking is one click. */
@@ -1396,6 +1639,7 @@ function AlertCard({
   onSignInAs,
   onAsk,
   onReply,
+  onRun,
 }: AlertProps & { a: Alert; onExpand?: () => void }) {
   const ticket = (id: string) => tickets.find((t) => t.id === id);
   const source = sources.find((s) => s.id === a.change.sourceId)!;
@@ -1504,6 +1748,8 @@ function AlertCard({
         <div className="decided decided-go">Approved{a.resolvedBy ? ` by ${a.resolvedBy}` : ''} — suggestions updated</div>
       )}
 
+      {a.direct.length > 0 && <AgentRun a={a} me={me} affected={affected} onRun={onRun} />}
+
       <OwnerThread a={a} owner={source.owner} me={me} affected={affected} onAsk={onAsk} onReply={onReply} onSignInAs={onSignInAs} />
 
       {a.level === 3 && (
@@ -1541,13 +1787,20 @@ function DetailsView({
   sources,
   hits,
   fixNotes,
+  onSelect,
 }: {
   id: string | null;
   tickets: Ticket[];
   sources: Source[];
   hits: Map<string, Hit>;
   fixNotes: Record<string, string>;
+  onSelect: (id: string) => void;
 }) {
+  const link = (tid: string) => (
+    <button key={tid} className="link key-link" onClick={() => onSelect(tid)}>
+      {tid}
+    </button>
+  );
   const ticket = tickets.find((t) => t.id === id);
   const source = sources.find((s) => s.id === id);
 
@@ -1594,9 +1847,9 @@ function DetailsView({
               : 'Nothing directly'}
           </dd>
           <dt>After</dt>
-          <dd>{ticket.after?.join(', ') ?? '—'}</dd>
+          <dd>{ticket.after?.length ? ticket.after.map(link) : '—'}</dd>
           <dt>Unblocks</dt>
-          <dd>{unblocks.length ? unblocks.map((t) => t.id).join(', ') : '—'}</dd>
+          <dd>{unblocks.length ? unblocks.map((t) => link(t.id)) : '—'}</dd>
           <dt>Acceptance</dt>
           <dd>{ticket.acceptance}</dd>
           <dt>Agent suggestion</dt>
@@ -1605,6 +1858,7 @@ function DetailsView({
             {hit === 'direct' && <em> Outdated: a table it reads changed.</em>}
           </dd>
         </dl>
+        <WorkflowList ticket={ticket} tickets={tickets} hits={hits} onSelect={onSelect} />
       </div>
     );
   }
@@ -1631,7 +1885,7 @@ function DetailsView({
             {readers.length
               ? readers.map((t) => (
                   <div key={t.id}>
-                    {t.id} {AREA_SHORT[t.area]} · {t.uses.find((u) => u.source === source.id)!.columns.join(', ')}
+                    {link(t.id)} {AREA_SHORT[t.area]} · {t.uses.find((u) => u.source === source.id)!.columns.join(', ')}
                   </div>
                 ))
               : 'No tickets'}
@@ -1642,6 +1896,57 @@ function DetailsView({
   }
 
   return <p className="muted">Click a ticket or a table on the radar, or a row in the Tickets tab, to see its details.</p>;
+}
+
+/** Work order: a ticket comes after everything it waits for; ties by area, then key. */
+function workflowOrder(list: Ticket[]): Ticket[] {
+  const byId = new Map(list.map((t) => [t.id, t]));
+  const depth = new Map<string, number>();
+  const depthOf = (t: Ticket, seen = new Set<string>()): number => {
+    if (depth.has(t.id)) return depth.get(t.id)!;
+    if (seen.has(t.id)) return 0; // a cycle can't happen (the server refuses it), but don't loop
+    seen.add(t.id);
+    const d = Math.max(-1, ...(t.after ?? []).flatMap((a) => (byId.has(a) ? [depthOf(byId.get(a)!, seen)] : []))) + 1;
+    depth.set(t.id, d);
+    return d;
+  };
+  return [...list].sort(
+    (a, b) => depthOf(a) - depthOf(b) || AREA_ORDER.indexOf(a.area) - AREA_ORDER.indexOf(b.area) || keyNumber(a.id) - keyNumber(b.id),
+  );
+}
+
+/** Every ticket of the picked ticket's project, in work order; its chain stands out. */
+function WorkflowList({ ticket, tickets, hits, onSelect }: { ticket: Ticket; tickets: Ticket[]; hits: Map<string, Hit>; onSelect: (id: string) => void }) {
+  const chain = chainOf(ticket.id, tickets);
+  const project = workflowOrder(tickets.filter((t) => t.project === ticket.project));
+  const doneCount = project.filter((t) => t.status === 'done').length;
+  return (
+    <div className="workflow">
+      <h3>
+        {ticket.project}: the whole workflow{' '}
+        <span className="muted small">
+          · {project.length} tickets, {doneCount} done · <b>{chain.size}</b> in this ticket’s chain
+        </span>
+      </h3>
+      <ol className="workflow-list">
+        {project.map((t) => {
+          const role = t.id === ticket.id ? 'this' : chain.has(t.id) ? 'chain' : 'parallel';
+          return (
+            <li key={t.id} className={`wf ${role} ${t.status}`}>
+              <button onClick={() => onSelect(t.id)} aria-current={role === 'this' || undefined} title={t.title}>
+                <span className="wf-key">{t.id}</span>
+                <span className="area">{AREA_SHORT[t.area]}</span>
+                <span className="wf-short">{t.short}</span>
+                <span className="wf-status">{STATUS_WORD[t.status]}</span>
+                {hits.get(t.id) && <span className={`wf-hit ${hits.get(t.id)}`}>{hits.get(t.id) === 'direct' ? 'reads a change' : 'at risk'}</span>}
+              </button>
+            </li>
+          );
+        })}
+      </ol>
+      <p className="fineprint">Bold: this ticket’s chain, everything before and after it. Faded: work that runs alongside it. Click any ticket to open it.</p>
+    </div>
+  );
 }
 
 /** Demo sign-in: pick a fictional person. Production replaces this with the company's SSO. */
