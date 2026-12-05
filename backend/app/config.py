@@ -38,6 +38,10 @@ class Settings(BaseSettings):
     # API Gateway's WebSocket management endpoint (https://<id>.execute-api.<region>.amazonaws.com/live),
     # set by the stack when EnableLive is on. Empty = nothing is pushed (app/live.py).
     live_endpoint: str = ""
+    # Sign-in sessions end after this long without activity, and in any case this many hours
+    # after signing in (app/access.py).
+    session_idle_minutes: int = 30
+    session_hours: int = 12
     # Signs the demo sign-in cookie. Empty = derived from DATABASE_URL (see app/access.py).
     session_secret: str = ""
 

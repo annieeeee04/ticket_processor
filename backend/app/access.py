@@ -59,7 +59,14 @@ def _secret() -> bytes:
     return base.encode()
 
 
-SESSION_DAYS = 7
+# A session ends after this many idle minutes (the page sends a keepalive while you use it;
+# background refreshes don't count), and in any case this many hours after signing in.
+def idle_minutes() -> int:
+    return settings.session_idle_minutes
+
+
+def session_hours() -> int:
+    return settings.session_hours
 
 
 @dataclass(frozen=True)
@@ -76,12 +83,27 @@ def _mac(payload: str) -> str:
 
 
 def sign(
-    account_id: str, is_admin: bool = False, acting_id: str | None = None, now: float | None = None
+    account_id: str,
+    is_admin: bool = False,
+    acting_id: str | None = None,
+    now: float | None = None,
+    issued: float | None = None,
 ) -> str:
-    """The cookie: account|admin|acting-as|issued, then an HMAC of it. Expires after SESSION_DAYS."""
-    issued = int(now if now is not None else time.time())
-    payload = f"{account_id}|{int(is_admin)}|{acting_id or ''}|{issued}"
+    """The cookie: account|admin|acting-as|issued|last-active, then an HMAC of it."""
+    active = int(now if now is not None else time.time())
+    first = int(issued if issued is not None else active)
+    payload = f"{account_id}|{int(is_admin)}|{acting_id or ''}|{first}|{active}"
     return f"{payload}.{_mac(payload)}"
+
+
+def refreshed(cookie: str, now: float | None = None) -> str | None:
+    """The same session with "last active" moved to now (a keepalive), or None if it has ended."""
+    s = verify(cookie, now)
+    if s is None:
+        return None
+    issued = int(cookie.rsplit(".", 1)[0].split("|")[3])
+    acting = s.person.id if s.is_admin and s.person else None
+    return sign(s.account_id, s.is_admin, acting, now, issued)
 
 
 def verify(cookie: str | None, now: float | None = None) -> Session | None:
@@ -90,9 +112,10 @@ def verify(cookie: str | None, now: float | None = None) -> Session | None:
     payload, mac = cookie.rsplit(".", 1)
     if not hmac.compare_digest(_mac(payload), mac):
         return None
+    t = now if now is not None else time.time()
     try:
-        account_id, admin, acting_id, issued = payload.split("|")
-        if (now if now is not None else time.time()) - int(issued) > SESSION_DAYS * 86400:
+        account_id, admin, acting_id, issued, active = payload.split("|")
+        if t - int(active) > idle_minutes() * 60 or t - int(issued) > session_hours() * 3600:
             return None
     except ValueError:
         return None

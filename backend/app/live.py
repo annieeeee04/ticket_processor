@@ -72,10 +72,23 @@ def broadcast(conn: Connection, what: Iterable[str], client=None) -> int:
     return sent
 
 
+def _signed_in(event: dict) -> bool:
+    """The WebSocket upgrade carries the page's cookies (CloudFront forwards them)."""
+    from http.cookies import SimpleCookie
+
+    from app import access
+
+    headers = {k.lower(): v for k, v in (event.get("headers") or {}).items()}
+    jar = SimpleCookie(headers.get("cookie", ""))
+    return access.COOKIE in jar and access.verify(jar[access.COOKIE].value) is not None
+
+
 def handle(event: dict, engine) -> dict:
     """The WebSocket routes ($connect, $disconnect, $default), from backend/index.py."""
     ctx = event["requestContext"]
     kind, connection_id = ctx.get("eventType"), ctx["connectionId"]
+    if kind == "CONNECT" and not _signed_in(event):
+        return {"statusCode": 401}  # only signed-in pages get pushes
     with engine.begin() as conn:
         if kind == "CONNECT":
             connected(conn, connection_id)

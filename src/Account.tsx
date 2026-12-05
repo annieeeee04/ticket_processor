@@ -11,7 +11,7 @@ export type AccountView = 'signin' | 'account' | 'act';
 
 const PAGE = 25;
 
-function LoginForm({ onDone }: { onDone: (s: SessionInfo) => void }) {
+export function LoginForm({ onDone }: { onDone: (s: SessionInfo) => void }) {
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
@@ -150,7 +150,7 @@ function ActAsPicker({ me, onPick }: { me: Person | null; onPick: (p: Person | n
 }
 
 /** Offline sample only: no server to check passwords, so pick a person. */
-function OfflinePicker({ me, onPick }: { me: Person | null; onPick: (p: Person | null) => void }) {
+export function OfflinePicker({ me, onPick }: { me: Person | null; onPick: (p: Person | null) => void }) {
   return (
     <div>
       <p className="muted">Offline sample: there is no server to check passwords, so pick who you are. With the backend you sign in with your own account.</p>
@@ -232,5 +232,31 @@ export function AccountDialog({
         )}
       </div>
     </Modal>
+  );
+}
+
+/** The first thing you see: sign in before the radar opens. */
+export function SignInScreen({
+  offline,
+  note,
+  onSession,
+  onPickOffline,
+}: {
+  offline: boolean;
+  note?: string;
+  onSession: (s: SessionInfo) => void;
+  onPickOffline: (p: Person) => void;
+}) {
+  return (
+    <div className="signin-screen">
+      <div className="card signin-card">
+        <h1>Ticket Radar</h1>
+        <p className="muted">
+          Ideas, tickets and the tables they depend on, for product and engineering teams. <span className="badge">Sample data — all fictional</span>
+        </p>
+        {note && <p className="signin-note">{note}</p>}
+        {offline ? <OfflinePicker me={null} onPick={(p) => p && onPickOffline(p)} /> : <LoginForm onDone={onSession} />}
+      </div>
+    </div>
   );
 }

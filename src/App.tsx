@@ -32,6 +32,7 @@ import {
 } from './access';
 import { ActivityLog, LOG_PAGE, MAX_LOG_ENTRIES, NO_FILTER, timeWindow, type LogEntry, type LogFilter } from './ActivityLog';
 import { AccountDialog, type AccountView } from './Account';
+import { useIdleSignOut } from './idle';
 import { Modal } from './Modal';
 import { ResizeHandle, useSplit } from './ResizeHandle';
 import { DecisionCard, type Decision } from './DecisionCard';
@@ -134,7 +135,22 @@ function initialLog(sourceCount: number, origin: DataOrigin): LogEntry[] {
   ];
 }
 
-export default function App({ initial, origin }: { initial: RadarData; origin: DataOrigin }) {
+export default function App({
+  initial,
+  origin,
+  initialSession,
+  idleMinutes,
+  onSignedOut,
+}: {
+  initial: RadarData;
+  origin: DataOrigin;
+  /** API mode: who signed in on the sign-in screen. */
+  initialSession?: SessionInfo;
+  /** Sign out after this many minutes without activity. */
+  idleMinutes: number;
+  /** Back to the sign-in screen, saying why. */
+  onSignedOut: (why: 'idle' | 'expired' | 'signed-out') => void;
+}) {
   const [tab, setTab] = useState<Tab>('console');
   const [ideaId, setIdeaId] = useState<string | null>(null);
   const [ideaExpanded, setIdeaExpanded] = useState(false); // the idea popped out into its own window
@@ -160,9 +176,19 @@ export default function App({ initial, origin }: { initial: RadarData; origin: D
   const [selected, setSelected] = useState<string | null>(null);
   const [splitPct, setSplitPct] = useSplit();
   // Who is signed in. The demo picks a fictional person; production uses the company's SSO.
-  const [me, setMe] = useState<Person | null>(() => (origin === 'api' ? null : rememberedPerson()));
-  const [session, setSession] = useState<SessionInfo | null>(null); // API mode: the signed-in account
-  const [accountView, setAccountView] = useState<AccountView | null>(null); // the sign-in / account window
+  const [me, setMe] = useState<Person | null>(() => (origin === 'api' ? (initialSession?.me ?? null) : rememberedPerson()));
+  const [session, setSession] = useState<SessionInfo | null>(initialSession ?? null); // API mode: the signed-in account
+  // The admin first picks someone to act as.
+  const [accountView, setAccountView] = useState<AccountView | null>(initialSession?.isAdmin && !initialSession.me ? 'act' : null);
+  const { secondsLeft, stay } = useIdleSignOut({
+    minutes: idleMinutes,
+    enabled: origin !== 'api' || !!initialSession?.account,
+    keepalive: origin === 'api' ? server.keepalive : undefined,
+    onIdle: () => {
+      if (origin === 'api') server.signOut().catch(() => {});
+      onSignedOut('idle');
+    },
+  });
   const meLabel = me ? labelOf(me) : undefined;
   const mainRef = useRef<HTMLElement>(null);
   const [lastScan, setLastScan] = useState(now());
@@ -338,8 +364,7 @@ export default function App({ initial, origin }: { initial: RadarData; origin: D
 
   function serverFailed(what: string, err: unknown) {
     if (err instanceof ApiError && err.status === 401) {
-      addLog({ actor: 'system', text: `${what}: sign in first (top right).` });
-      setAccountView('signin');
+      onSignedOut('expired'); // the session ended on the server: sign in again
       return;
     }
     if (err instanceof ApiError && err.status === 403 && !err.message.includes('DEMO_WRITES')) {
@@ -471,7 +496,6 @@ export default function App({ initial, origin }: { initial: RadarData; origin: D
         setFixNotes(notes);
       })
       .catch((err) => serverFailed('Loading alerts', err));
-    server.session().then(applySession, () => {});
     server.claudeBudget().then(setClaudeBudget, () => setClaudeBudget(null));
     server.models().then((list) => setEffortModel(list.find((m) => m.name === 'effort' && m.promoted)), () => {});
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
@@ -545,9 +569,8 @@ export default function App({ initial, origin }: { initial: RadarData; origin: D
   function signOut() {
     server
       .signOut()
-      .then(() => applySession({ isAdmin: false }))
-      .catch((err) => serverFailed('Signing out', err))
-      .finally(() => setAccountView(null));
+      .catch(() => {})
+      .finally(() => onSignedOut('signed-out'));
   }
 
   /** The admin acts as someone (or stops). Also used by the "act as …" shortcuts. */
@@ -565,6 +588,7 @@ export default function App({ initial, origin }: { initial: RadarData; origin: D
   /** Offline sample: no passwords to check, so pick a person. */
   function pickOffline(p: Person | null) {
     setAccountView(null);
+    if (!p) return onSignedOut('signed-out');
     setMe(p);
     rememberPerson(p);
   }
@@ -920,6 +944,16 @@ export default function App({ initial, origin }: { initial: RadarData; origin: D
           </button>
         </div>
       </header>
+      {secondsLeft !== null && (
+        <div className="idle-warning" role="alert">
+          <span>
+            No activity for a while: signing out in <b>{secondsLeft}s</b>.
+          </span>
+          <button className="primary" onClick={stay}>
+            Stay signed in
+          </button>
+        </div>
+      )}
       {accountView && (
         <AccountDialog
           view={accountView}

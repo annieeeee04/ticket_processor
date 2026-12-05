@@ -122,6 +122,7 @@ def test_nothing_to_run_when_nothing_reads_the_change(demo: TestClient):
 
 
 def test_platforms_are_listed(demo: TestClient):
+    sign_in(demo, "raj")
     body = demo.get("/api/platforms").json()
     assert {p["id"] for p in body["platforms"]} == {"data-access", "change-calendar", "data-quality"}
 

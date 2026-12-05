@@ -496,3 +496,11 @@ h3.more { margin-top: 8px; padding-top: 12px; border-top: 1px solid var(--line);
 .people-list { list-style: none; margin: 6px 0; padding: 0; display: flex; flex-direction: column; gap: 4px; max-height: 50vh; overflow-y: auto; }
 .people-list button { width: 100%; display: flex; flex-direction: column; align-items: flex-start; gap: 2px; text-align: left; padding: 7px 10px; }
 .people-list button.active { border-color: var(--accent); background: rgba(139, 108, 239, 0.15); }
+
+/* The sign-in screen, shown before the radar opens, and the idle warning */
+.signin-screen { min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 24px 16px; box-sizing: border-box; }
+.signin-card { width: min(440px, 100%); }
+.signin-card h1 { margin: 0 0 6px; font-size: 24px; }
+.signin-card .login { max-width: none; margin-top: 14px; }
+.signin-note { border: 1px solid #e9b949; color: #e9b949; border-radius: 6px; padding: 8px 10px; font-size: 13px; }
+.idle-warning { position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%); z-index: 60; display: flex; align-items: center; gap: 12px; padding: 10px 14px; border-radius: 10px; background: #2a2a2a; border: 1px solid #e9b949; box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5); font-size: 13.5px; }
