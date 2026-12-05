@@ -299,6 +299,29 @@ events = Table(
 )
 
 
+# The agent's change runs (app/runs.py): steps planned from a playbook, then done one by one.
+RUN_STATUSES = ("planned", "running", "done", "stopped")
+change_runs = Table(
+    "change_runs",
+    metadata,
+    Column("id", Integer, Identity(), primary_key=True),
+    Column("alert_id", Integer, ForeignKey("alerts.id", ondelete="CASCADE"), nullable=False, index=True),
+    Column("created_by", Text, nullable=False),
+    Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+    Column("status", Text, nullable=False),
+    Column("steps", JSONB, nullable=False),  # [{n, kind, title, status, result?, ...}]
+    CheckConstraint(_in("status", RUN_STATUSES), name="status"),
+)
+
+# Open pages to push changes to (app/live.py): API Gateway WebSocket connection ids.
+live_connections = Table(
+    "live_connections",
+    metadata,
+    Column("id", Text, primary_key=True),
+    Column("connected_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+)
+
+
 # ── Milestone 4: Claude ─────────────────────────────────────────────────────────
 
 # One row per Claude API call, so spend is visible and capped (CLAUDE_MONTHLY_BUDGET_USD).

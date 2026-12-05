@@ -1,0 +1,129 @@
+{
+  "_about": "Fictional internal platforms the agent can file requests on, and the playbooks it plans with. A playbook turns an alert into concrete steps without calling a model, so planning costs no tokens. To teach the agent a new platform, add it here: its URL, how to reach the form, and the form's components. backend/app/runs.py reads this file.",
+  "platforms": [
+    {
+      "id": "data-access",
+      "name": "Data Access Portal",
+      "does": "Request read access to a table or column, or ask the owner for a compatibility view.",
+      "url": "https://data-access.internal.example/requests/new",
+      "requestPrefix": "DAP",
+      "how": ["Open the portal", "Choose New request → Read access", "Fill in the form", "Click Submit request"],
+      "components": [
+        { "id": "table", "label": "Table", "type": "select" },
+        { "id": "columns", "label": "Columns", "type": "multiselect" },
+        { "id": "kind", "label": "Request type", "type": "select", "options": ["Read access", "Compatibility view", "Replacement column"] },
+        { "id": "reason", "label": "Business reason", "type": "textarea" },
+        { "id": "ticket", "label": "Linked tickets", "type": "text" },
+        { "id": "approver", "label": "Approver team", "type": "select" }
+      ],
+      "submit": "Submit request"
+    },
+    {
+      "id": "change-calendar",
+      "name": "Change Calendar",
+      "does": "Book a production change window so everyone knows when readers switch.",
+      "url": "https://changes.internal.example/calendar/new",
+      "requestPrefix": "CHG",
+      "how": ["Open the calendar", "Click Book a window", "Fill in the form", "Click Book"],
+      "components": [
+        { "id": "title", "label": "Change", "type": "text" },
+        { "id": "window", "label": "Window", "type": "select", "options": ["Next weekday 10:00–11:00", "Next weekday 15:00–16:00"] },
+        { "id": "systems", "label": "Systems touched", "type": "multiselect" },
+        { "id": "rollback", "label": "Rollback plan", "type": "textarea" },
+        { "id": "ticket", "label": "Linked tickets", "type": "text" }
+      ],
+      "submit": "Book"
+    },
+    {
+      "id": "data-quality",
+      "name": "Data Quality Monitor",
+      "does": "Create a freshness or volume monitor on a table.",
+      "url": "https://dq.internal.example/monitors/new",
+      "requestPrefix": "DQM",
+      "how": ["Open the monitor list", "Click New monitor → Freshness", "Fill in the form", "Click Create monitor"],
+      "components": [
+        { "id": "table", "label": "Table", "type": "select" },
+        { "id": "rule", "label": "Rule", "type": "select", "options": ["Fails when older than 1 day", "Fails when older than 6 hours"] },
+        { "id": "notify", "label": "Notify team", "type": "select" },
+        { "id": "ticket", "label": "Linked tickets", "type": "text" }
+      ],
+      "submit": "Create monitor"
+    }
+  ],
+  "playbooks": {
+    "column_renamed": [
+      { "kind": "radar", "action": "swap_column", "title": "Switch {direct} from {column} to {newColumn}" },
+      { "kind": "radar", "action": "update_suggestion", "title": "Write the fix into the suggestion of {direct}" },
+      {
+        "kind": "platform",
+        "platform": "data-access",
+        "title": "Request read access to {source}.{newColumn} on the Data Access Portal",
+        "fill": {
+          "table": "{source}",
+          "columns": "{newColumn}",
+          "kind": "Read access",
+          "reason": "{column} was renamed to {newColumn}; switching {direct} to the new name.",
+          "ticket": "{direct}",
+          "approver": "{owner}"
+        }
+      },
+      { "kind": "notify", "title": "Tell the {owner} in Slack that {direct} switched to {newColumn}" }
+    ],
+    "moved": [
+      { "kind": "radar", "action": "update_suggestion", "title": "Write the switch plan into the suggestion of {direct}" },
+      {
+        "kind": "platform",
+        "platform": "data-access",
+        "title": "Request read access to {to} on the Data Access Portal",
+        "fill": {
+          "table": "{to}",
+          "columns": "(all columns {direct} read)",
+          "kind": "Read access",
+          "reason": "{from} moved to {to}; {direct} switch to it.",
+          "ticket": "{direct}",
+          "approver": "{owner}"
+        }
+      },
+      {
+        "kind": "platform",
+        "platform": "change-calendar",
+        "title": "Book a window to switch {direct} to {to} on the Change Calendar",
+        "fill": {
+          "title": "Switch {direct} from {from} to {to}",
+          "window": "Next weekday 10:00–11:00",
+          "systems": "{from}, {to}",
+          "rollback": "Point the jobs back at {from} while its copy is still readable.",
+          "ticket": "{direct}"
+        }
+      },
+      { "kind": "notify", "title": "Tell the {owner} in Slack when {direct} switch" }
+    ],
+    "column_dropped": [
+      { "kind": "radar", "action": "add_acceptance", "text": "Blocked until the {owner} names a replacement for {column}.", "title": "Mark {direct} as blocked until {column} has a replacement" },
+      {
+        "kind": "platform",
+        "platform": "data-access",
+        "title": "Ask for a replacement for {source}.{column} on the Data Access Portal",
+        "fill": {
+          "table": "{source}",
+          "columns": "{column}",
+          "kind": "Replacement column",
+          "reason": "{column} was dropped without notice; {direct} read it.",
+          "ticket": "{direct}",
+          "approver": "{owner}"
+        }
+      },
+      { "kind": "notify", "title": "Tell the {owner} in Slack which tickets read {column}" }
+    ],
+    "stale": [
+      { "kind": "radar", "action": "add_acceptance", "text": "A freshness check fails the job when {source} is older than 1 day.", "title": "Add a freshness check to the acceptance of {direct}" },
+      {
+        "kind": "platform",
+        "platform": "data-quality",
+        "title": "Create a freshness monitor on {source} in the Data Quality Monitor",
+        "fill": { "table": "{source}", "rule": "Fails when older than 1 day", "notify": "{owner}", "ticket": "{direct}" }
+      },
+      { "kind": "notify", "title": "Ask the {owner} in Slack when {source} will update again" }
+    ]
+  }
+}

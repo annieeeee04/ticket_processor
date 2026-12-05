@@ -75,6 +75,7 @@ class AlertOut(Out):
     resolved_by: str | None = None
     resolved_via: Literal["radar", "slack"] | None = None
     requests: list[dict] = []  # see app/alerting.py: ask / propose / reply
+    runs: list[dict] = []  # the agent's change runs for this alert (app/runs.py)
 
 
 class ScanOut(Out):
@@ -99,6 +100,11 @@ class ResolveIn(Out):
 class RequestIn(Out):
     kind: Literal["question", "proposal"]
     text: str = Field(min_length=1, max_length=1000)
+
+
+class RunStepIn(Out):
+    action: Literal["run", "skip", "all"]
+    step: int | None = None  # for run / skip: the step number, which must be the next one
 
 
 class ReplyIn(Out):

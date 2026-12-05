@@ -11,7 +11,7 @@ from mangum import Mangum
 from sqlalchemy import Connection, Engine, select, text
 from sqlalchemy.exc import SQLAlchemyError
 
-from app import access, alerting, drafting, events, ideas, jobs, queries, slack
+from app import access, alerting, drafting, events, ideas, jobs, queries, runs, slack
 from app.access import Person
 from app.config import settings
 from app.db import get_engine
@@ -33,6 +33,7 @@ from app.schemas import (
     ReplyIn,
     RequestIn,
     ResolveIn,
+    RunStepIn,
     ScanOut,
     SignInIn,
     TicketOut,
@@ -126,6 +127,12 @@ def signed_in(person: Annotated[Person | None, Depends(current_person)]) -> Pers
 Me = Annotated[Person, Depends(signed_in)]
 
 
+def pushed(engine: Engine, result, *what: str):
+    """Return the result, after telling open pages what changed (app/live.py)."""
+    jobs.push(engine, *what)
+    return result
+
+
 def _person_out(p: Person) -> PersonOut:
     return PersonOut(id=p.id, name=p.name, team=p.team, team_name=p.team_name, role=p.role)
 
@@ -183,9 +190,10 @@ def get_alerts(conn: Conn):
 @api.post("/alerts/{alert_id}/resolve", response_model=AlertOut, dependencies=[DemoWrites])
 def resolve_alert(alert_id: int, body: ResolveIn, me: Me, engine: Annotated[Engine, Depends(engine_dep)]):
     with engine.begin() as conn:
-        return _alert_errors(
+        out = _alert_errors(
             lambda: alerting.resolve(conn, alert_id, body.action, via="radar", by=me.label, person=me)
         )
+    return pushed(engine, out, "alerts", "log", "tickets")
 
 
 def _alert_errors(fn):
@@ -203,7 +211,49 @@ def _alert_errors(fn):
 def add_request(alert_id: int, body: RequestIn, me: Me, engine: Annotated[Engine, Depends(engine_dep)]):
     """Ask the table's owner a question, or propose a fix for them to approve."""
     with engine.begin() as conn:
-        return _alert_errors(lambda: alerting.add_request(conn, alert_id, me, body.kind, body.text))
+        out = _alert_errors(lambda: alerting.add_request(conn, alert_id, me, body.kind, body.text))
+    return pushed(engine, out, "alerts", "log")
+
+
+@api.post("/alerts/{alert_id}/runs", response_model=AlertOut, dependencies=[DemoWrites])
+def start_run(alert_id: int, me: Me, engine: Annotated[Engine, Depends(engine_dep)]):
+    """The agent plans the steps to apply the fix (from a playbook: no model, no tokens). Nothing runs yet."""
+    with engine.begin() as conn:
+        _run_errors(lambda: runs.start(conn, alert_id, me))
+        out = alerting.get_alert(conn, alert_id)
+    return pushed(engine, out, "alerts", "log")
+
+
+@api.post("/runs/{run_id}/steps", response_model=AlertOut, dependencies=[DemoWrites])
+def advance_run(run_id: int, body: RunStepIn, me: Me, engine: Annotated[Engine, Depends(engine_dep)]):
+    """Approve the next step (run), skip it, or let the agent do all remaining steps."""
+    with engine.begin() as conn:
+        run = _run_errors(lambda: runs.advance(conn, run_id, me, body.action, body.step))
+        out = alerting.get_alert(conn, run["alertId"])
+    return pushed(engine, out, "alerts", "log", "tickets")
+
+
+@api.post("/runs/{run_id}/stop", response_model=AlertOut, dependencies=[DemoWrites])
+def stop_run(run_id: int, me: Me, engine: Annotated[Engine, Depends(engine_dep)]):
+    with engine.begin() as conn:
+        run = _run_errors(lambda: runs.stop(conn, run_id, me))
+        out = alerting.get_alert(conn, run["alertId"])
+    return pushed(engine, out, "alerts", "log")
+
+
+@api.get("/platforms")
+def platforms():
+    """The internal platforms the agent knows and its playbooks (seed/platforms.json)."""
+    return {"platforms": list(runs.PLATFORMS.values()), "playbooks": runs.PLAYBOOKS}
+
+
+def _run_errors(fn):
+    try:
+        return fn()
+    except LookupError as err:
+        raise HTTPException(status_code=404, detail=str(err)) from err
+    except runs.RunConflict as err:
+        raise HTTPException(status_code=409, detail=str(err)) from err
 
 
 @api.post(
@@ -214,7 +264,8 @@ def reply_to_request(
 ):
     """The owning team answers a question, or approves or rejects a proposed fix."""
     with engine.begin() as conn:
-        return _alert_errors(lambda: alerting.reply(conn, alert_id, request_id, me, body.decision, body.text))
+        out = _alert_errors(lambda: alerting.reply(conn, alert_id, request_id, me, body.decision, body.text))
+    return pushed(engine, out, "alerts", "log", "tickets")
 
 
 @api.post(
@@ -255,7 +306,8 @@ def list_ideas(conn: Conn):
 def submit_idea(body: NewIdeaIn, me: Me, engine: Annotated[Engine, Depends(engine_dep)]):
     access.require_product(me, "submit ideas")
     with engine.begin() as conn:
-        return _idea_errors(lambda: ideas.create_idea(conn, body.title, body.pitch, body.tags, by=me.label))
+        out = _idea_errors(lambda: ideas.create_idea(conn, body.title, body.pitch, body.tags, by=me.label))
+    return pushed(engine, out, "ideas", "log")
 
 
 @api.post(
@@ -281,9 +333,8 @@ def set_assumption(
 ):
     access.require_product(me, "confirm assumptions")
     with engine.begin() as conn:
-        return _idea_errors(
-            lambda: ideas.set_assumption(conn, idea_id, position, body.confirmed, by=me.label)
-        )
+        out = _idea_errors(lambda: ideas.set_assumption(conn, idea_id, position, body.confirmed, by=me.label))
+    return pushed(engine, out, "ideas", "log")
 
 
 @api.post(
@@ -297,7 +348,7 @@ def decide_idea(idea_id: str, body: DecisionIn, me: Me, engine: Annotated[Engine
     access.require_product(me, "decide on ideas")
     with engine.begin() as conn:
         idea, published = _idea_errors(lambda: ideas.decide(conn, idea_id, body.decision, by=me.label))
-        return DecisionOut(idea=idea, published=published)
+    return pushed(engine, DecisionOut(idea=idea, published=published), "ideas", "log", "tickets")
 
 
 @api.post(
@@ -387,14 +438,18 @@ def make_upstream_change(action_id: str, me: Me, engine: Annotated[Engine, Depen
         raise HTTPException(status_code=404, detail=f"No upstream action {err}") from err
     except alerting.AlertConflict as err:
         raise HTTPException(status_code=409, detail=str(err)) from err
+    # Event-driven: the change itself triggers the scan, so nobody has to poll for it.
+    jobs.run_scan(engine)
     with engine.connect() as conn:
-        return alerting.list_upstream_actions(conn)
+        actions = alerting.list_upstream_actions(conn)
+    return pushed(engine, actions, "sim", "sources", "log")
 
 
 @api.post("/sim/reset", status_code=204, dependencies=[DemoWrites])
 def reset_demo(engine: Annotated[Engine, Depends(engine_dep)]):
     with engine.begin() as conn:
         seed(conn, load_seed(), reset=True)
+    jobs.push(engine, "all")
 
 
 # ── Slack ───────────────────────────────────────────────────────────────────────

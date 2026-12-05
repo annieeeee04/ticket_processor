@@ -19,6 +19,43 @@ export interface ServerAlert {
   resolvedBy?: string;
   resolvedVia?: 'radar' | 'slack';
   requests: AlertRequest[];
+  runs: ChangeRun[];
+}
+
+/** One step of an agent change run (backend/app/runs.py). */
+export interface RunStep {
+  n: number;
+  kind: 'radar' | 'platform' | 'notify';
+  title: string;
+  status: 'pending' | 'done' | 'skipped' | 'failed';
+  platform?: string;
+  fields?: { label: string; value: string }[];
+  by?: string;
+  at?: string;
+  result?: {
+    text: string;
+    evidence?: { platform: string; url: string; how: string[]; fields: { label: string; value: string }[]; submit: string; requestId: string; simulated: boolean };
+  };
+}
+
+/** The agent's plan to apply a fix, done all at once or step by step. */
+export interface ChangeRun {
+  id: number;
+  alertId: number;
+  status: 'planned' | 'running' | 'done' | 'stopped';
+  createdBy: string;
+  createdAt: string;
+  steps: RunStep[];
+}
+
+/** An internal platform the agent knows (seed/platforms.json). */
+export interface Platform {
+  id: string;
+  name: string;
+  does: string;
+  url: string;
+  how: string[];
+  submit: string;
 }
 
 /** A question to a table's owner, or a fix proposed for the owner to approve. */
@@ -172,6 +209,11 @@ export const server = {
   makeUpstreamChange: (id: string) => call<ServerUpstreamAction[]>('POST', `/api/sim/upstream/${id}`),
   resolve: (id: number, action: 'approve' | 'hold') => call<ServerAlert>('POST', `/api/alerts/${id}/resolve`, { action }),
   reset: () => call<void>('POST', '/api/sim/reset'),
+  startRun: (alertId: number) => call<ServerAlert>('POST', `/api/alerts/${alertId}/runs`),
+  runStep: (runId: number, action: 'run' | 'skip' | 'all', step?: number) =>
+    call<ServerAlert>('POST', `/api/runs/${runId}/steps`, { action, step }),
+  stopRun: (runId: number) => call<ServerAlert>('POST', `/api/runs/${runId}/stop`),
+  platforms: () => call<{ platforms: Platform[] }>('GET', '/api/platforms'),
   ask: (id: number, kind: AlertRequest['kind'], text: string) =>
     call<ServerAlert>('POST', `/api/alerts/${id}/requests`, { kind, text }),
   reply: (id: number, requestId: number, decision: 'answer' | 'approve' | 'reject', text: string) =>

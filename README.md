@@ -27,8 +27,10 @@ change another team makes to a table or service your tickets depend on.
    team and the arrows stay connected across the boundaries. Tables and services sit on the outer ring.
    It shows open work by default, at most the newest 150 tickets; **search** a key or words, switch to
    all tickets, or pick one team to find the rest. Clicking a ticket, on the map or in the Tickets tab,
-   shows its **whole chain**: every ticket before and after it, even ones the filter hides. Picking an
-   idea focuses its tickets. **How to read this map** (it opens on the first visit) explains the rest.
+   shows its **whole chain**: every ticket before and after it, even ones the filter hides. The
+   Details panel then lists the project's whole workflow in work order, the chain in bold, each ticket
+   one click away. Picking an idea focuses its tickets. **How to read this map** (it opens on the
+   first visit) explains the rest.
 4. **Alerts when another team changes something you read.** “Upstream” isn't a role: whoever owns a
    table or service is upstream of every ticket that reads it, and any team can be either. In a real
    company teams change what they own as part of normal work and the watcher notices on its own.
@@ -48,6 +50,17 @@ change another team makes to a table or service your tickets depend on.
    uses, so its change shows a wide blast radius. Each alert also has **Talk to the owner**: the
    affected teams ask the owning team a question or propose a fix; the owner answers, approves or
    rejects, and an approved proposal becomes the fix in the affected tickets.
+
+   **Let the agent apply the fix.** The agent plans the steps from a playbook for that kind of change
+   (`seed/platforms.json`: no AI call, so planning costs nothing) and shows them before doing
+   anything: switch the tickets' reads, update their suggestion or acceptance, file a request on an
+   internal platform (Data Access Portal, Change Calendar, Data Quality Monitor), tell the owner in
+   Slack. The affected team approves all remaining steps at once or one at a time, can skip a step or
+   stop, and sees progress and each step's result. A platform step shows the form exactly as the
+   agent filled it, with the request id it was filed as. To teach the agent another internal
+   platform, describe it in `seed/platforms.json` (its URL, how to reach the form, the form's fields)
+   and add it to a playbook. The platforms are fictional; a real one would be driven through its API
+   or a browser, with screenshots attached. No code is changed.
 5. **Activity log.** An append-only record of who did what, when, and from where (radar or Slack),
    searchable by keyword, time range and who did it, loaded 50 entries at a time.
 
@@ -93,7 +106,8 @@ npm run dev
 ```
 
 Open http://localhost:5173. On its own it shows the bundled sample (`seed/demo.json`), the header
-says **Offline sample**, and the watcher runs in the browser every 3 seconds.
+says **Offline sample**, and the watcher runs in the browser every 3 seconds. (With the API, the
+server scans as soon as a change is made and pushes the news to open pages; nothing polls.)
 
 Backend (optional, in a second terminal; needs [uv](https://docs.astral.sh/uv/)):
 
@@ -141,7 +155,8 @@ Lambda package run in AWS's Lambda image, and the Docker image). Merging a `rele
 | Part | Where |
 | --- | --- |
 | Frontend | S3 + CloudFront |
-| API, watcher schedule (every 15 minutes), migrations | One AWS Lambda function behind API Gateway, at `/api/*` on the same CloudFront address |
+| API, migrations, an hourly safety-net scan | One AWS Lambda function behind API Gateway, at `/api/*` on the same CloudFront address |
+| Live updates | API Gateway WebSocket at `/live` (with `EnableLive`): the server pushes "what changed" to open pages instead of them polling |
 | Database | Neon Postgres (free plan) |
 | Secrets | AWS SSM Parameter Store (`/ticket-radar/…`) |
 
@@ -164,7 +179,7 @@ and the cost reasoning are in [docs/BACKEND.md](docs/BACKEND.md).
 | `src/api.ts` | The API client; falls back to the bundled sample when the API is unreachable |
 | `seed/` | The fictional data and the shared test cases both the browser and the server must pass |
 | `backend/app/` | FastAPI app: watcher, alerts, Slack, ideas, Claude drafting, effort model, activity log |
-| `backend/migrations/` | Alembic migrations (0001–0009) |
+| `backend/migrations/` | Alembic migrations (0001–0010) |
 | `backend/index.py` | The Lambda entry point: API requests, the scan schedule, migrations |
 | `backend/scripts/` | `dev.py` (local backend), `build_lambda.py` (release package) |
 | `infra/cloudformation.yml` | AWS: S3, CloudFront, the deploy role, the Lambda, API Gateway, schedule, alarms, budget |

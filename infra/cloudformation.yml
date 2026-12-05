@@ -3,8 +3,9 @@ Description: >-
   Ticket Radar production hosting: a private S3 bucket behind CloudFront, an IAM role that
   GitHub Actions assumes with OIDC (no stored AWS keys), and a CloudWatch alarm on errors.
   With EnableApi, also the backend: one Lambda function behind an HTTP API, served at /api/*
-  through the same CloudFront domain, and a 15-minute schedule for the watcher. Secrets stay
-  in SSM Parameter Store. Create this stack in us-east-1, where CloudFront publishes its metrics.
+  through the same CloudFront domain, and an hourly safety-net schedule for the watcher. With
+  EnableLive, a WebSocket API at /live pushes changes to open pages, so they don't poll.
+  Secrets stay in SSM Parameter Store. Create this stack in us-east-1, where CloudFront publishes its metrics.
 
 Parameters:
   GitHubRepo:
@@ -33,6 +34,19 @@ Parameters:
     AllowedValues: ['true', 'false']
     Default: 'true'
     Description: Let visitors use the demo's write actions (decide, simulate changes, approve alerts, reset, Claude drafting). There is no login yet
+  EnableLive:
+    Type: String
+    AllowedValues: ['true', 'false']
+    Default: 'false'
+    Description: >-
+      Needs EnableApi. A WebSocket API at /live that pushes changes to open pages instead of
+      having them poll (about $1 per million messages; a few cents at demo traffic)
+  WatcherRate:
+    Type: String
+    Default: rate(1 hour)
+    Description: >-
+      Safety-net scan for changes made outside the app; changes made through the app are
+      scanned at once. Each run wakes the database, so keep it rare.
   SsmPrefix:
     Type: String
     Default: /ticket-radar
@@ -43,6 +57,7 @@ Conditions:
   CreateOIDC: !Equals [!Ref CreateGitHubOIDCProvider, 'true']
   HasEmail: !Not [!Equals [!Ref AlertEmail, '']]
   Api: !Equals [!Ref EnableApi, 'true']
+  Live: !And [!Condition Api, !Equals [!Ref EnableLive, 'true']]
 
 Resources:
   SiteBucket:
@@ -80,7 +95,7 @@ Resources:
         HttpVersion: http2and3
         PriceClass: PriceClass_100
         Origins: !If
-          - Api
+          - Live
           - - Id: site
               DomainName: !GetAtt SiteBucket.RegionalDomainName
               OriginAccessControlId: !GetAtt OriginAccessControl.Id
@@ -92,14 +107,32 @@ Resources:
                 OriginProtocolPolicy: https-only
                 OriginSSLProtocols: [TLSv1.2]
                 OriginReadTimeout: 30 # API Gateway's own limit
-          - - Id: site
-              DomainName: !GetAtt SiteBucket.RegionalDomainName
-              OriginAccessControlId: !GetAtt OriginAccessControl.Id
-              S3OriginConfig:
-                OriginAccessIdentity: ''
-        # Same domain for the page and the API: no CORS, one URL.
+            - Id: live
+              DomainName: !Sub '${LiveApi}.execute-api.${AWS::Region}.amazonaws.com'
+              CustomOriginConfig:
+                OriginProtocolPolicy: https-only
+                OriginSSLProtocols: [TLSv1.2]
+          - !If
+            - Api
+            - - Id: site
+                DomainName: !GetAtt SiteBucket.RegionalDomainName
+                OriginAccessControlId: !GetAtt OriginAccessControl.Id
+                S3OriginConfig:
+                  OriginAccessIdentity: ''
+              - Id: api
+                DomainName: !Sub '${HttpApi}.execute-api.${AWS::Region}.amazonaws.com'
+                CustomOriginConfig:
+                  OriginProtocolPolicy: https-only
+                  OriginSSLProtocols: [TLSv1.2]
+                  OriginReadTimeout: 30 # API Gateway's own limit
+            - - Id: site
+                DomainName: !GetAtt SiteBucket.RegionalDomainName
+                OriginAccessControlId: !GetAtt OriginAccessControl.Id
+                S3OriginConfig:
+                  OriginAccessIdentity: ''
+        # Same domain for the page, the API and the live pushes: no CORS, one URL.
         CacheBehaviors: !If
-          - Api
+          - Live
           - - PathPattern: /api/*
               TargetOriginId: api
               ViewerProtocolPolicy: https-only
@@ -108,7 +141,23 @@ Resources:
               Compress: true
               CachePolicyId: 4135ea2d-6df8-44a3-9df3-4b5a84be39ad # managed CachingDisabled
               OriginRequestPolicyId: b689b0a8-53d0-40ab-baf2-68738e2966ac # managed AllViewerExceptHostHeader
-          - !Ref AWS::NoValue
+            - PathPattern: /live
+              TargetOriginId: live
+              ViewerProtocolPolicy: https-only
+              CachePolicyId: 4135ea2d-6df8-44a3-9df3-4b5a84be39ad # managed CachingDisabled
+              # Forwards the WebSocket upgrade headers (Sec-WebSocket-*) to API Gateway.
+              OriginRequestPolicyId: b689b0a8-53d0-40ab-baf2-68738e2966ac # managed AllViewerExceptHostHeader
+          - !If
+            - Api
+            - - PathPattern: /api/*
+                TargetOriginId: api
+                ViewerProtocolPolicy: https-only
+                AllowedMethods: [GET, HEAD, OPTIONS, PUT, POST, PATCH, DELETE]
+                CachedMethods: [GET, HEAD]
+                Compress: true
+                CachePolicyId: 4135ea2d-6df8-44a3-9df3-4b5a84be39ad # managed CachingDisabled
+                OriginRequestPolicyId: b689b0a8-53d0-40ab-baf2-68738e2966ac # managed AllViewerExceptHostHeader
+            - !Ref AWS::NoValue
         DefaultCacheBehavior:
           TargetOriginId: site
           ViewerProtocolPolicy: redirect-to-https
@@ -260,6 +309,11 @@ Resources:
         Variables:
           SSM_PREFIX: !Ref SsmPrefix
           DEMO_WRITES: !Ref DemoWrites
+          LIVE_ENDPOINT: !If
+            - Live
+            - !Sub 'https://${LiveApi}.execute-api.${AWS::Region}.amazonaws.com/live'
+            - ''
+
       # Placeholder until the first release uploads the real package.
       Code:
         ZipFile: |
@@ -313,6 +367,80 @@ Resources:
       Principal: apigateway.amazonaws.com
       SourceArn: !Sub 'arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:${HttpApi}/*'
 
+  # ── Live: pushes to open pages (backend/app/live.py) ───────────────────────────
+  LiveApi:
+    Type: AWS::ApiGatewayV2::Api
+    Condition: Live
+    Properties:
+      Name: !Sub '${AWS::StackName}-live'
+      ProtocolType: WEBSOCKET
+      RouteSelectionExpression: $request.body.action
+
+  LiveIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Condition: Live
+    Properties:
+      ApiId: !Ref LiveApi
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !Sub 'arn:aws:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${ApiFunction.Arn}/invocations'
+
+  LiveConnectRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Condition: Live
+    Properties:
+      ApiId: !Ref LiveApi
+      RouteKey: $connect
+      Target: !Sub 'integrations/${LiveIntegration}'
+
+  LiveDisconnectRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Condition: Live
+    Properties:
+      ApiId: !Ref LiveApi
+      RouteKey: $disconnect
+      Target: !Sub 'integrations/${LiveIntegration}'
+
+  LiveDefaultRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Condition: Live
+    Properties:
+      ApiId: !Ref LiveApi
+      RouteKey: $default
+      Target: !Sub 'integrations/${LiveIntegration}'
+
+  LiveStage:
+    Type: AWS::ApiGatewayV2::Stage
+    Condition: Live
+    Properties:
+      ApiId: !Ref LiveApi
+      StageName: live # CloudFront forwards /live, so the stage is the path
+      AutoDeploy: true
+      DefaultRouteSettings: # pages never send much; a flood can't run up the bill
+        ThrottlingRateLimit: 10
+        ThrottlingBurstLimit: 20
+
+  LiveInvokesFunction:
+    Type: AWS::Lambda::Permission
+    Condition: Live
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref ApiFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub 'arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:${LiveApi}/*'
+
+  FunctionPushesToPages:
+    Type: AWS::IAM::Policy
+    Condition: Live
+    Properties:
+      PolicyName: push-to-pages
+      Roles: [!Ref ApiFunctionRole]
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Action: execute-api:ManageConnections
+            Resource: !Sub 'arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:${LiveApi}/live/POST/@connections/*'
+
   SchedulerRole:
     Type: AWS::IAM::Role
     Condition: Api
@@ -339,7 +467,7 @@ Resources:
     Condition: Api
     Properties:
       Description: The watcher scans every table and service for changes nobody announced
-      ScheduleExpression: rate(15 minutes)
+      ScheduleExpression: !Ref WatcherRate
       FlexibleTimeWindow: { Mode: 'OFF' }
       Target:
         Arn: !GetAtt ApiFunction.Arn

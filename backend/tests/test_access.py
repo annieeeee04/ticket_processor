@@ -10,7 +10,7 @@ from app import access
 from app.config import settings
 from app.seed import load_seed, seed
 from app.tables import tickets
-from tests.conftest import change, sign_in
+from tests.conftest import change, changed, sign_in
 
 
 @pytest.fixture
@@ -28,8 +28,7 @@ def demo(engine: Engine, client: TestClient, monkeypatch) -> Iterator[TestClient
 
 def renamed_amount(client: TestClient) -> dict:
     """public.orders.amount_usd renamed: DATA-10001 reads it; BE, FE, OPS and QA tickets come after."""
-    assert change(client, "rename-amount").status_code == 200
-    return client.post("/api/watcher/scan").json()["alerts"][0]
+    return changed(client, "rename-amount")[0]
 
 
 # ── Signing in ──────────────────────────────────────────────────────────────────

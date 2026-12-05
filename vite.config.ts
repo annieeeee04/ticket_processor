@@ -3,7 +3,9 @@ import { readFileSync } from 'node:fs';
 import { defineConfig, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
 
-const { version } = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')) as { version: string };
+const pkg = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')) as { version: string };
+// A manual deploy of a work branch builds as e.g. 0.6.0-feature-x.abc1234 (pipeline.yml sets APP_VERSION).
+const version = process.env.APP_VERSION || pkg.version;
 const commit = (process.env.GITHUB_SHA ?? 'local').slice(0, 7);
 
 // Writes /health.json into every build. The deploy workflow fetches it after each
