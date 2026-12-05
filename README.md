@@ -3,7 +3,7 @@
 A demo for B2B product teams: decide earlier whether an idea is worth building, and see every
 change another team makes to a table or service your tickets depend on.
 
-**Live:** https://dsocqrc2o7o91.cloudfront.net (version 0.7.0, frontend and backend).
+**Live:** https://dsocqrc2o7o91.cloudfront.net (version 0.8.0, frontend and backend).
 **All data is fictional.** The demo proves the workflow, not the accuracy of the estimates.
 
 ## What it shows
