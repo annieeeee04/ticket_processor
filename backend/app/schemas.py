@@ -131,6 +131,7 @@ class PeopleOut(Out):
     people: list[PersonOut]
     me: PersonOut | None = None
     session: SessionOut | None = None
+    idle_minutes: int = 30  # the page signs you out after this long without activity
 
 
 class AdminPeopleOut(Out):

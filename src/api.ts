@@ -1,6 +1,5 @@
 import type { Person } from './access';
 import type { Idea, RadarData, Source } from './data';
-import { DEMO } from './demoData';
 import type { Change, Level } from './watcher';
 
 export type DataOrigin = 'api' | 'sample';
@@ -227,6 +226,14 @@ export const server = {
     call<ServerAlert>('POST', `/api/alerts/${id}/requests/${requestId}/reply`, { decision, text }),
   /** Who is signed in (demo sign-in; production uses the company's SSO). */
   session: () => call<{ session?: SessionInfo }>('GET', '/api/people').then((r) => r.session ?? { isAdmin: false }),
+  /** Who is signed in, and after how many idle minutes the page signs out. Fails when there is no API. */
+  people: () => {
+    return fetch('/api/people', { headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(5000) }).then((res) => {
+      if (!res.ok || !(res.headers.get('content-type') ?? '').includes('application/json')) throw new Error(`API answered ${res.status}`);
+      return res.json() as Promise<{ session?: SessionInfo; idleMinutes?: number }>;
+    });
+  },
+  keepalive: () => call<void>('POST', '/api/session/keepalive'),
   signIn: (username: string, password: string) => call<SessionInfo>('POST', '/api/session', { username, password }),
   signOut: () => call<void>('DELETE', '/api/session'),
   changePassword: (current: string, next: string) => call<void>('POST', '/api/account/password', { current, new: next }),
@@ -237,23 +244,3 @@ export const server = {
   },
   actAs: (personId: string | null) => call<SessionInfo>('POST', '/api/admin/act-as', { personId }),
 };
-
-/**
- * Loads tables, tickets and past projects from the backend. When the API is not
- * reachable (not deployed yet, or the dev server isn't running) the app keeps working
- * on the bundled sample and says so in the header.
- */
-export async function loadRadarData(): Promise<{ data: RadarData; origin: DataOrigin }> {
-  try {
-    const res = await fetch('/api/radar', {
-      headers: { Accept: 'application/json' },
-      signal: AbortSignal.timeout(5000),
-    });
-    const type = res.headers.get('content-type') ?? '';
-    if (!res.ok || !type.includes('application/json')) throw new Error(`API answered ${res.status} ${type}`);
-    return { data: (await res.json()) as RadarData, origin: 'api' };
-  } catch (err) {
-    console.info('[api] using bundled sample data:', err instanceof Error ? err.message : err);
-    return { data: DEMO, origin: 'sample' };
-  }
-}

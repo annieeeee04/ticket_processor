@@ -69,7 +69,10 @@ change another team makes to a table or service your tickets depend on.
    password; every fictional employee has an account, and so does an **admin**, who can act as anyone
    (picked with a search and a team filter, built for thousands of people) and whose actions the log
    marks "by admin". Passwords are stored as scrypt hashes only; five wrong passwords lock an account
-   for 15 minutes; anyone can change their password from the account menu. Only **Product** decides on ideas, confirms assumptions and drafts
+   for 15 minutes; anyone can change their password from the account menu. The site opens on the
+   sign-in page (the API serves no data without a session), and signs you out after 30 minutes
+   without activity, with a one-minute warning and a "Stay signed in" button; a session also ends
+   12 hours after signing in. Only **Product** decides on ideas, confirms assumptions and drafts
    tickets; only the team that **owns a table** can change it (Simulate) and answer requests about
    it; only teams whose **tickets are affected** approve or hold a fix and propose one; anyone else
    can ask the owner a question. A disabled button says who can use it (the admin also gets a link to

@@ -60,8 +60,12 @@ def test_every_write_needs_someone_signed_in(demo: TestClient):
     assert demo.post("/api/sim/upstream/rename-amount").status_code == 401
     assert demo.post("/api/ideas/usage-alerts/decision", json={"decision": "go"}).status_code == 401
     assert demo.post("/api/alerts/1/resolve", json={"action": "approve"}).status_code == 401
-    # Reading, scanning and resetting the demo stay open.
-    assert demo.get("/api/radar").status_code == 200 and demo.post("/api/watcher/scan").status_code == 200
+    # Reading needs a session too (it's an internal tool); only health and sign-in stay open.
+    assert demo.get("/api/radar").status_code == 401 and demo.get("/api/alerts").status_code == 401
+    assert (
+        demo.post("/api/watcher/scan").status_code == 401 and demo.post("/api/sim/reset").status_code == 401
+    )
+    assert demo.get("/api/health").status_code == 200 and demo.get("/api/people").status_code == 200
 
 
 # ── What each team may do ───────────────────────────────────────────────────────

@@ -60,6 +60,7 @@ def engine(database_url: str) -> Iterator[Engine]:
 def client(engine: Engine) -> Iterator[TestClient]:
     app.dependency_overrides[engine_dep] = lambda: engine
     with TestClient(app) as c:
+        sign_in(c, "admin")  # reading needs a session; tests sign in as someone else to act
         yield c
     app.dependency_overrides.clear()
 
@@ -97,6 +98,8 @@ def change(client: TestClient, action_id: str):
 def changed(client: TestClient, action_id: str) -> list[dict]:
     """Make the change as its owner and return the alerts it raised. The API scans right after
     a change (event-driven), so there is no separate scan to wait for."""
+    action = _UPSTREAM.get(action_id)
+    sign_in(client, OWNER_PERSON[action["team"]] if action else "lena")
     before = max((a["id"] for a in client.get("/api/alerts").json()), default=0)
     res = change(client, action_id)
     assert res.status_code == 200, res.text

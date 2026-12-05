@@ -8,7 +8,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import Engine, select
 
 import index
-from app import db, live
+from app import access, db, live
 from app.config import settings
 from app.seed import load_seed, seed
 from app.tables import live_connections
@@ -32,9 +32,15 @@ class FakeGateway:
         self.posted.append((ConnectionId, json.loads(Data)))
 
 
-def ws_event(kind: str, connection_id: str) -> dict:
+def ws_event(kind: str, connection_id: str, cookie: str | None = "signed-in") -> dict:
+    headers = {}
+    if cookie == "signed-in":
+        headers["Cookie"] = f"{access.COOKIE}={access.sign('lena')}"
+    elif cookie:
+        headers["Cookie"] = cookie
     return {
-        "requestContext": {"eventType": kind, "connectionId": connection_id, "routeKey": "$" + kind.lower()}
+        "requestContext": {"eventType": kind, "connectionId": connection_id, "routeKey": "$" + kind.lower()},
+        "headers": headers,
     }
 
 
@@ -62,6 +68,14 @@ def test_pages_connect_and_disconnect_through_the_lambda(lambda_db: Engine):
     assert index.handler(ws_event("MESSAGE", "abc="), None) == {"statusCode": 200}  # ignored
     index.handler(ws_event("DISCONNECT", "abc="), None)
     assert ids(lambda_db) == {"def="}
+
+
+def test_only_signed_in_pages_can_connect(lambda_db: Engine):
+    assert index.handler(ws_event("CONNECT", "anon", cookie=None), None) == {"statusCode": 401}
+    assert index.handler(ws_event("CONNECT", "fake", cookie=f"{access.COOKIE}=lena|0||1|1.bad"), None) == {
+        "statusCode": 401
+    }
+    assert ids(lambda_db) == set()
 
 
 def test_broadcast_tells_every_page_and_forgets_gone_ones(lambda_db: Engine):

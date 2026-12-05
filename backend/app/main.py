@@ -75,49 +75,6 @@ def connection(engine: Annotated[Engine, Depends(engine_dep)]) -> Iterator[Conne
 Conn = Annotated[Connection, Depends(connection)]
 
 
-@api.get("/health", response_model=HealthOut, response_model_by_alias=True)
-def health(engine: Annotated[Engine, Depends(engine_dep)]):
-    database = "ok"
-    try:
-        with engine.connect() as conn:
-            conn.execute(text("SELECT 1"))
-    except SQLAlchemyError:
-        database = "unreachable"
-    body = HealthOut(
-        status="ok" if database == "ok" else "degraded",
-        version=settings.app_version,
-        commit=settings.app_commit,
-        database=database,
-    )
-    return JSONResponse(body.model_dump(by_alias=True), status_code=200 if database == "ok" else 503)
-
-
-@api.get("/radar", response_model=RadarOut, response_model_exclude_none=True)
-def radar(conn: Conn):
-    """Everything the radar draws on load: tables and services, tickets, past projects."""
-    return RadarOut(
-        sources=queries.fetch_sources(conn),
-        tickets=queries.fetch_tickets(conn),
-        history=queries.fetch_history(conn),
-    )
-
-
-@api.get("/tickets", response_model=list[TicketOut], response_model_exclude_none=True)
-def list_tickets(conn: Conn):
-    return queries.fetch_tickets(conn)
-
-
-@api.get("/tickets/{ticket_id}", response_model=TicketOut, response_model_exclude_none=True)
-def get_ticket(ticket_id: str, conn: Conn):
-    found = queries.fetch_tickets(conn, ticket_id)
-    if not found:
-        raise HTTPException(status_code=404, detail=f"No ticket {ticket_id}")
-    return found[0]
-
-
-# ── Who is signed in ────────────────────────────────────────────────────────────
-
-
 def current_session(radar_person: Annotated[str | None, Cookie()] = None) -> access.Session | None:
     return access.verify(radar_person)
 
@@ -140,6 +97,66 @@ def signed_in(session: SessionDep) -> Person:
 
 
 Me = Annotated[Person, Depends(signed_in)]
+
+
+def account_required(session: SessionDep) -> access.Session:
+    """Reading the radar needs someone signed in too: it's an internal tool."""
+    if session is None:
+        raise HTTPException(status_code=401, detail="Sign in first.")
+    return session
+
+
+SignedIn = Depends(account_required)
+
+
+@api.get("/health", response_model=HealthOut, response_model_by_alias=True)
+def health(engine: Annotated[Engine, Depends(engine_dep)]):
+    database = "ok"
+    try:
+        with engine.connect() as conn:
+            conn.execute(text("SELECT 1"))
+    except SQLAlchemyError:
+        database = "unreachable"
+    body = HealthOut(
+        status="ok" if database == "ok" else "degraded",
+        version=settings.app_version,
+        commit=settings.app_commit,
+        database=database,
+    )
+    return JSONResponse(body.model_dump(by_alias=True), status_code=200 if database == "ok" else 503)
+
+
+@api.get("/radar", response_model=RadarOut, response_model_exclude_none=True, dependencies=[SignedIn])
+def radar(conn: Conn):
+    """Everything the radar draws on load: tables and services, tickets, past projects."""
+    return RadarOut(
+        sources=queries.fetch_sources(conn),
+        tickets=queries.fetch_tickets(conn),
+        history=queries.fetch_history(conn),
+    )
+
+
+@api.get(
+    "/tickets", response_model=list[TicketOut], response_model_exclude_none=True, dependencies=[SignedIn]
+)
+def list_tickets(conn: Conn):
+    return queries.fetch_tickets(conn)
+
+
+@api.get(
+    "/tickets/{ticket_id}",
+    response_model=TicketOut,
+    response_model_exclude_none=True,
+    dependencies=[SignedIn],
+)
+def get_ticket(ticket_id: str, conn: Conn):
+    found = queries.fetch_tickets(conn, ticket_id)
+    if not found:
+        raise HTTPException(status_code=404, detail=f"No ticket {ticket_id}")
+    return found[0]
+
+
+# ── Who is signed in ────────────────────────────────────────────────────────────
 
 
 def admin_only(session: SessionDep) -> access.Session:
@@ -176,7 +193,12 @@ def _session_out(session: access.Session | None, username: str | None = None) ->
 def _set_cookie(request: Request, response: Response, value: str) -> None:
     https = request.headers.get("x-forwarded-proto", request.url.scheme) == "https"
     response.set_cookie(
-        access.COOKIE, value, max_age=access.SESSION_DAYS * 86400, httponly=True, samesite="lax", secure=https
+        access.COOKIE,
+        value,
+        max_age=access.session_hours() * 3600,
+        httponly=True,
+        samesite="lax",
+        secure=https,
     )
 
 
@@ -184,7 +206,13 @@ def _set_cookie(request: Request, response: Response, value: str) -> None:
 def people(session: SessionDep):
     """The teams and who is signed in. (The admin finds people with GET /api/admin/people.)"""
     out = _session_out(session)
-    return PeopleOut(teams=list(access.TEAMS.values()), people=[], me=out.me, session=out)
+    return PeopleOut(
+        teams=list(access.TEAMS.values()),
+        people=[],
+        me=out.me,
+        session=out,
+        idle_minutes=access.idle_minutes(),
+    )
 
 
 @api.post("/session", response_model=SessionOut, response_model_exclude_none=True)
@@ -202,6 +230,15 @@ def sign_in(
         raise HTTPException(status_code=failed.status, detail=str(failed))
     _set_cookie(request, response, access.sign(row.id, row.is_admin))
     return _session_out(access.verify(access.sign(row.id, row.is_admin)), row.username)
+
+
+@api.post("/session/keepalive", status_code=204)
+def keepalive(request: Request, response: Response):
+    """The page calls this every few minutes while you use it, so the session doesn't end."""
+    value = access.refreshed(request.cookies.get(access.COOKIE, ""))
+    if value is None:
+        raise HTTPException(status_code=401, detail="Signed out after a while without activity.")
+    _set_cookie(request, response, value)
 
 
 @api.delete("/session", status_code=204)
@@ -271,7 +308,7 @@ def demo_writes_enabled() -> None:
 DemoWrites = Depends(demo_writes_enabled)
 
 
-@api.get("/alerts", response_model=list[AlertOut], response_model_exclude_none=True)
+@api.get("/alerts", response_model=list[AlertOut], response_model_exclude_none=True, dependencies=[SignedIn])
 def get_alerts(conn: Conn):
     """Newest first."""
     return alerting.list_alerts(conn)
@@ -331,7 +368,7 @@ def stop_run(run_id: int, me: Me, engine: Annotated[Engine, Depends(engine_dep)]
     return pushed(engine, out, "alerts", "log")
 
 
-@api.get("/platforms")
+@api.get("/platforms", dependencies=[SignedIn])
 def platforms():
     """The internal platforms the agent knows and its playbooks (seed/platforms.json)."""
     return {"platforms": list(runs.PLATFORMS.values()), "playbooks": runs.PLAYBOOKS}
@@ -359,7 +396,10 @@ def reply_to_request(
 
 
 @api.post(
-    "/watcher/scan", response_model=ScanOut, response_model_exclude_none=True, dependencies=[DemoWrites]
+    "/watcher/scan",
+    response_model=ScanOut,
+    response_model_exclude_none=True,
+    dependencies=[DemoWrites, SignedIn],
 )
 def scan_now(engine: Annotated[Engine, Depends(engine_dep)]):
     """Run the same scan the schedule runs. The radar calls this while it is open."""
@@ -381,7 +421,7 @@ def _idea_errors(fn):
         raise HTTPException(status_code=422, detail=str(err)) from err
 
 
-@api.get("/ideas", response_model=list[IdeaOut], response_model_exclude_none=True)
+@api.get("/ideas", response_model=list[IdeaOut], response_model_exclude_none=True, dependencies=[SignedIn])
 def list_ideas(conn: Conn):
     return ideas.list_ideas(conn)
 
@@ -466,13 +506,13 @@ def draft_idea(idea_id: str, me: Me, engine: Annotated[Engine, Depends(engine_de
         raise HTTPException(status_code=502, detail=str(err)) from err
 
 
-@api.get("/claude/budget", response_model=BudgetOut)
+@api.get("/claude/budget", response_model=BudgetOut, dependencies=[SignedIn])
 def claude_budget(conn: Conn):
     """Whether drafting is on, which model, and this month's spend against the cap."""
     return BudgetOut(**drafting.budget(conn))
 
 
-@api.get("/models", response_model=list[ModelOut])
+@api.get("/models", response_model=list[ModelOut], dependencies=[SignedIn])
 def list_models(conn: Conn):
     """Trained models, newest first, with their held-out results. The newest promoted one is used."""
     rows = conn.execute(
@@ -488,7 +528,7 @@ def list_models(conn: Conn):
     return [ModelOut(**r._mapping) for r in rows]
 
 
-@api.get("/events", response_model=list[EventOut], response_model_exclude_none=True)
+@api.get("/events", response_model=list[EventOut], response_model_exclude_none=True, dependencies=[SignedIn])
 def list_events(
     conn: Conn,
     limit: Annotated[int, Query(ge=1, le=events.MAX_PAGE)] = events.PAGE,
@@ -508,7 +548,12 @@ def list_events(
 # ── Demo: the simulated upstream team ───────────────────────────────────────────
 
 
-@api.get("/sim/upstream", response_model=list[UpstreamActionOut], response_model_exclude_none=True)
+@api.get(
+    "/sim/upstream",
+    response_model=list[UpstreamActionOut],
+    response_model_exclude_none=True,
+    dependencies=[SignedIn],
+)
 def get_upstream_actions(conn: Conn):
     return alerting.list_upstream_actions(conn)
 
@@ -535,7 +580,7 @@ def make_upstream_change(action_id: str, me: Me, engine: Annotated[Engine, Depen
     return pushed(engine, actions, "sim", "sources", "log")
 
 
-@api.post("/sim/reset", status_code=204, dependencies=[DemoWrites])
+@api.post("/sim/reset", status_code=204, dependencies=[DemoWrites, SignedIn])
 def reset_demo(engine: Annotated[Engine, Depends(engine_dep)]):
     with engine.begin() as conn:
         seed(conn, load_seed(), reset=True)

@@ -72,8 +72,8 @@ def test_five_wrong_passwords_lock_the_account(demo: TestClient):
         assert demo.post("/api/session", json={"username": "raj", "password": "nope"}).status_code == 401
     res = demo.post("/api/session", json={"username": "raj", "password": TEST_PASSWORD})
     assert res.status_code == 429 and "Try again in 15 minutes" in res.json()["detail"]
-    assert demo.get("/api/events").json()[0]["kind"] == "account.locked"
     sign_in(demo, "lena")  # other accounts are not affected
+    assert demo.get("/api/events").json()[0]["kind"] == "account.locked"
 
 
 def test_an_employee_cannot_act_as_anyone_else(demo: TestClient):
@@ -128,9 +128,27 @@ def test_changing_your_password(demo: TestClient):
     sign_in(demo, "kenji", "a-new-password")
 
 
-def test_sessions_expire_and_cannot_be_forged():
-    cookie = access.sign("lena", now=1_000_000)
-    assert access.verify(cookie, now=1_000_000 + 3600).person.id == "lena"
-    assert access.verify(cookie, now=1_000_000 + 8 * 86400) is None  # older than 7 days
+def test_sessions_end_when_idle_or_old_and_cannot_be_forged():
+    t0 = 1_000_000
+    cookie = access.sign("lena", now=t0)
+    assert access.verify(cookie, now=t0 + 25 * 60).person.id == "lena"
+    assert access.verify(cookie, now=t0 + 31 * 60) is None  # 30 minutes without activity
+    kept = access.refreshed(cookie, now=t0 + 25 * 60)  # the page's keepalive while you work
+    assert access.verify(kept, now=t0 + 50 * 60).person.id == "lena"
+    assert access.refreshed(cookie, now=t0 + 31 * 60) is None  # too late to keep alive
+    # However active, a session ends 12 hours after signing in.
+    for minutes in range(20, 12 * 60, 20):
+        kept = access.refreshed(kept, now=t0 + minutes * 60) or kept
+    assert access.verify(kept, now=t0 + 12 * 3600 + 60) is None
     payload, mac = cookie.rsplit(".", 1)
     assert access.verify(payload.replace("lena|0", "admin|1") + "." + mac) is None
+
+
+def test_keepalive_extends_the_session_and_reports_when_it_ended(demo: TestClient):
+    sign_in(demo, "maya")
+    assert demo.post("/api/session/keepalive").status_code == 204
+    assert demo.get("/api/people").json()["idleMinutes"] == 30
+    demo.cookies.clear()
+    demo.cookies.set(access.COOKIE, access.sign("maya", now=1_000_000))  # long idle
+    assert demo.post("/api/session/keepalive").status_code == 401
+    assert demo.get("/api/radar").status_code == 401
