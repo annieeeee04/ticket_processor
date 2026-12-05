@@ -120,14 +120,36 @@ class PersonOut(Out):
     role: str
 
 
+class SessionOut(Out):
+    account: str | None = None  # the username signed in
+    is_admin: bool = False
+    me: PersonOut | None = None  # who actions are done as (the admin: whoever they act as)
+
+
 class PeopleOut(Out):
     teams: list[dict]
     people: list[PersonOut]
     me: PersonOut | None = None
+    session: SessionOut | None = None
+
+
+class AdminPeopleOut(Out):
+    total: int
+    people: list[PersonOut]
 
 
 class SignInIn(Out):
-    person_id: str
+    username: str = Field(min_length=1, max_length=100)
+    password: str = Field(min_length=1, max_length=200)
+
+
+class ActAsIn(Out):
+    person_id: str | None = None  # None: stop acting as anyone
+
+
+class PasswordIn(Out):
+    current: str = Field(min_length=1, max_length=200)
+    new: str = Field(min_length=1, max_length=200)
 
 
 # ── Milestone 3: ideas, decisions and the activity log ──────────────────────────

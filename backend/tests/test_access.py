@@ -47,7 +47,7 @@ def test_sign_in_and_out(demo: TestClient):
     }
     assert demo.delete("/api/session").status_code == 204
     assert demo.get("/api/people").json().get("me") is None
-    assert demo.post("/api/session", json={"personId": "nobody"}).status_code == 404
+    assert demo.post("/api/session", json={"username": "nobody", "password": "x"}).status_code == 401
 
 
 def test_a_forged_cookie_is_ignored(demo: TestClient):

@@ -58,6 +58,13 @@ export interface Platform {
   submit: string;
 }
 
+/** Who is signed in: the account, and who actions are done as (the admin: whoever they act as). */
+export interface SessionInfo {
+  account?: string;
+  isAdmin: boolean;
+  me?: Person;
+}
+
 /** A question to a table's owner, or a fix proposed for the owner to approve. */
 export interface AlertRequest {
   id: number;
@@ -219,9 +226,16 @@ export const server = {
   reply: (id: number, requestId: number, decision: 'answer' | 'approve' | 'reject', text: string) =>
     call<ServerAlert>('POST', `/api/alerts/${id}/requests/${requestId}/reply`, { decision, text }),
   /** Who is signed in (demo sign-in; production uses the company's SSO). */
-  me: () => call<{ me?: Person }>('GET', '/api/people').then((r) => r.me ?? null),
-  signIn: (personId: string) => call<Person>('POST', '/api/session', { personId }),
+  session: () => call<{ session?: SessionInfo }>('GET', '/api/people').then((r) => r.session ?? { isAdmin: false }),
+  signIn: (username: string, password: string) => call<SessionInfo>('POST', '/api/session', { username, password }),
   signOut: () => call<void>('DELETE', '/api/session'),
+  changePassword: (current: string, next: string) => call<void>('POST', '/api/account/password', { current, new: next }),
+  /** Admin only: everyone they can act as, searched and filtered on the server. */
+  adminPeople: (params: { q?: string; team?: string; limit?: number; offset?: number }) => {
+    const qs = new URLSearchParams(Object.entries(params).flatMap(([k, v]) => (v === undefined || v === '' ? [] : [[k, String(v)]]))).toString();
+    return call<{ total: number; people: Person[] }>('GET', `/api/admin/people${qs ? `?${qs}` : ''}`);
+  },
+  actAs: (personId: string | null) => call<SessionInfo>('POST', '/api/admin/act-as', { personId }),
 };
 
 /**

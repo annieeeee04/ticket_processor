@@ -1,0 +1,83 @@
+{
+  "_about": "Demo sign-in accounts: scrypt hashes only. The passwords are in demo-accounts.local.md (git-ignored) on the machine that ran backend/scripts/make_demo_accounts.py.",
+  "accounts": [
+    {
+      "id": "admin",
+      "username": "admin",
+      "admin": true,
+      "passwordHash": "scrypt$16384$8$1$guXyY0qP41u0MmlXSwokvQ==$jnSU3WnPRz/MuJ3/J9tsnpZ9VugV7ccpczftFPPgKjs="
+    },
+    {
+      "id": "maya",
+      "username": "maya",
+      "admin": false,
+      "passwordHash": "scrypt$16384$8$1$3GFqGKDvZ0dQ2/BXmDusjQ==$BkCoGTtZF9OVOYektU6nRq8iuv90nfMLs/apTI99hw8="
+    },
+    {
+      "id": "omar",
+      "username": "omar",
+      "admin": false,
+      "passwordHash": "scrypt$16384$8$1$AaDt7Wp2/2QrlnYo3wweWA==$ONGcRDnOsJUFAWdj1HzOhQiOxx+0mEPBRJMwaxEoSfQ="
+    },
+    {
+      "id": "ana",
+      "username": "ana",
+      "admin": false,
+      "passwordHash": "scrypt$16384$8$1$pwDlX5Gokc6PtJQGBSLgTA==$odANsXKJB/zGkV4v7nL5km4XLwmxSzVyXT2RlH5zrNA="
+    },
+    {
+      "id": "lena",
+      "username": "lena",
+      "admin": false,
+      "passwordHash": "scrypt$16384$8$1$SfQROG8t6g2mYkp1sOO6LQ==$XI/TPDkkxb98azZ6p4aWubMDoxONLtrYUX3o6MvYXP0="
+    },
+    {
+      "id": "raj",
+      "username": "raj",
+      "admin": false,
+      "passwordHash": "scrypt$16384$8$1$8/FQ4ZqiPhDHjSwzNiAW3g==$UhEjpPoeti5M2Y28Pwv/pTVZ4N+tpYlhQa7TVOtEJtc="
+    },
+    {
+      "id": "sofia",
+      "username": "sofia",
+      "admin": false,
+      "passwordHash": "scrypt$16384$8$1$yGhmaFT8l7KFPGOsDCrsew==$cuDSMRJwbrkfVbisYBKitBWKhfLG6QdTk9trJQ5bMQs="
+    },
+    {
+      "id": "annie",
+      "username": "annie",
+      "admin": false,
+      "passwordHash": "scrypt$16384$8$1$mUE1Um9OPg7pejZ1DN+XdQ==$qRubMlgK1FzjInBlSDft0GkNkJn/ygmWCy/xzM+6100="
+    },
+    {
+      "id": "kenji",
+      "username": "kenji",
+      "admin": false,
+      "passwordHash": "scrypt$16384$8$1$vGhtucBSpjZEXJ3BO84Qkg==$ysLqosfdvmzDXqAaW8/KH9RsdIcOrwCrjLtgG2QaMWQ="
+    },
+    {
+      "id": "tom",
+      "username": "tom",
+      "admin": false,
+      "passwordHash": "scrypt$16384$8$1$MSOvPyyr2TqQHAWGdQ4ZJA==$udGZN/F3GgUfnKuazHQvYmFdhklX7ZbE0quRYc3dsj4="
+    },
+    {
+      "id": "ivy",
+      "username": "ivy",
+      "admin": false,
+      "passwordHash": "scrypt$16384$8$1$wK3wtFBSnW3+oU5ieGMEvw==$20tzHxfxc9uQgD+8EA1NNj0NMMtqRsTYlpT0prRvCOA="
+    },
+    {
+      "id": "sam",
+      "username": "sam",
+      "admin": false,
+      "passwordHash": "scrypt$16384$8$1$YmcUD/yFhXgO9q+jaA5RAQ==$iZHb7zE6bbuKNsTNrcLdUkcd3GAB47q/xP19xJ28RhA="
+    },
+    {
+      "id": "nora",
+      "username": "nora",
+      "admin": false,
+      "passwordHash": "scrypt$16384$8$1$wg+YoQjiuL7c42eRVxwlMQ==$wppcP8mGlXu6EMeBKf93ql19xGxTo0iqnM5YyCt+8oM="
+    }
+  ]
+}

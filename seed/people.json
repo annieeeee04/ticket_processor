@@ -1,27 +1,128 @@
 {
   "teams": [
-    { "key": "PM", "name": "Product", "does": "Decides which ideas to build; PMs and TPMs." },
-    { "key": "DB", "name": "Database", "does": "Builds database changes (DB tickets)." },
-    { "key": "DPLAT", "name": "Data Platform", "does": "Owns public.orders and usage_events; builds DPLAT tickets." },
-    { "key": "DATA", "name": "Data Pipeline", "does": "Builds jobs and reports (DATA tickets)." },
-    { "key": "BE", "name": "Backend", "does": "Owns notification-service; builds BE tickets." },
-    { "key": "FE", "name": "Frontend", "does": "Builds the screens (FE tickets)." },
-    { "key": "OPS", "name": "DevOps", "does": "Owns the staging environment; deploys and releases (OPS tickets)." },
-    { "key": "QA", "name": "QA", "does": "Tests on staging and signs off (QA tickets)." },
-    { "key": "ACCT", "name": "Accounts", "does": "Owns the accounts table." },
-    { "key": "BILL", "name": "Billing", "does": "Owns invoices and billing-service." }
+    {
+      "key": "PM",
+      "name": "Product",
+      "does": "Decides which ideas to build; PMs and TPMs."
+    },
+    {
+      "key": "DB",
+      "name": "Database",
+      "does": "Builds database changes (DB tickets)."
+    },
+    {
+      "key": "DPLAT",
+      "name": "Data Platform",
+      "does": "Owns public.orders and usage_events; builds DPLAT tickets."
+    },
+    {
+      "key": "DATA",
+      "name": "Data Pipeline",
+      "does": "Builds jobs and reports (DATA tickets)."
+    },
+    {
+      "key": "BE",
+      "name": "Backend",
+      "does": "Owns notification-service; builds BE tickets."
+    },
+    {
+      "key": "FE",
+      "name": "Frontend",
+      "does": "Builds the screens (FE tickets)."
+    },
+    {
+      "key": "OPS",
+      "name": "DevOps",
+      "does": "Owns the staging environment; deploys and releases (OPS tickets)."
+    },
+    {
+      "key": "QA",
+      "name": "QA",
+      "does": "Tests on staging and signs off (QA tickets)."
+    },
+    {
+      "key": "ACCT",
+      "name": "Accounts",
+      "does": "Owns the accounts table."
+    },
+    {
+      "key": "BILL",
+      "name": "Billing",
+      "does": "Owns invoices and billing-service."
+    }
   ],
   "people": [
-    { "id": "maya", "name": "Maya Chen", "team": "PM", "role": "Product manager" },
-    { "id": "omar", "name": "Omar Haddad", "team": "PM", "role": "Technical program manager" },
-    { "id": "ana", "name": "Ana Lima", "team": "DB", "role": "Database engineer" },
-    { "id": "lena", "name": "Lena Park", "team": "DPLAT", "role": "Data platform engineer" },
-    { "id": "raj", "name": "Raj Patel", "team": "DATA", "role": "Data engineer" },
-    { "id": "sofia", "name": "Sofia Rossi", "team": "BE", "role": "Backend engineer" },
-    { "id": "kenji", "name": "Kenji Sato", "team": "FE", "role": "Frontend engineer" },
-    { "id": "tom", "name": "Tom Becker", "team": "OPS", "role": "DevOps engineer" },
-    { "id": "ivy", "name": "Ivy Nguyen", "team": "QA", "role": "QA engineer" },
-    { "id": "sam", "name": "Sam Okafor", "team": "ACCT", "role": "Accounts engineer" },
-    { "id": "nora", "name": "Nora Fischer", "team": "BILL", "role": "Billing engineer" }
+    {
+      "id": "maya",
+      "name": "Maya Chen",
+      "team": "PM",
+      "role": "Product manager"
+    },
+    {
+      "id": "omar",
+      "name": "Omar Haddad",
+      "team": "PM",
+      "role": "Technical program manager"
+    },
+    {
+      "id": "ana",
+      "name": "Ana Lima",
+      "team": "DB",
+      "role": "Database engineer"
+    },
+    {
+      "id": "lena",
+      "name": "Lena Park",
+      "team": "DPLAT",
+      "role": "Data platform engineer"
+    },
+    {
+      "id": "raj",
+      "name": "Raj Patel",
+      "team": "DATA",
+      "role": "Data engineer"
+    },
+    {
+      "id": "sofia",
+      "name": "Sofia Rossi",
+      "team": "BE",
+      "role": "Backend engineer"
+    },
+    {
+      "id": "annie",
+      "name": "Annie Zhang",
+      "team": "BE",
+      "role": "Backend developer"
+    },
+    {
+      "id": "kenji",
+      "name": "Kenji Sato",
+      "team": "FE",
+      "role": "Frontend engineer"
+    },
+    {
+      "id": "tom",
+      "name": "Tom Becker",
+      "team": "OPS",
+      "role": "DevOps engineer"
+    },
+    {
+      "id": "ivy",
+      "name": "Ivy Nguyen",
+      "team": "QA",
+      "role": "QA engineer"
+    },
+    {
+      "id": "sam",
+      "name": "Sam Okafor",
+      "team": "ACCT",
+      "role": "Accounts engineer"
+    },
+    {
+      "id": "nora",
+      "name": "Nora Fischer",
+      "team": "BILL",
+      "role": "Billing engineer"
+    }
   ]
 }

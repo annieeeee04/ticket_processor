@@ -65,12 +65,15 @@ change another team makes to a table or service your tickets depend on.
    searchable by keyword, time range and who did it, loaded 50 entries at a time.
 
 6. **Teams and sign-in.** Everyone sees the same pages; your team decides which buttons work, and the
-   server checks the same rules on every write. **Sign in** (top right) as one of the fictional
-   people, one or two per team. Only **Product** decides on ideas, confirms assumptions and drafts
+   server checks the same rules on every write. **Sign in** (top right) with your own username and
+   password; every fictional employee has an account, and so does an **admin**, who can act as anyone
+   (picked with a search and a team filter, built for thousands of people) and whose actions the log
+   marks "by admin". Passwords are stored as scrypt hashes only; five wrong passwords lock an account
+   for 15 minutes; anyone can change their password from the account menu. Only **Product** decides on ideas, confirms assumptions and drafts
    tickets; only the team that **owns a table** can change it (Simulate) and answer requests about
    it; only teams whose **tickets are affected** approve or hold a fix and propose one; anyone else
-   can ask the owner a question. A disabled button says who can use it, and offers to sign you in
-   as someone who can. The activity log names the person behind each action.
+   can ask the owner a question. A disabled button says who can use it (the admin also gets a link to
+   act as someone who can). The activity log names the person behind each action.
 
 Agents only give suggestions in v1. They do not change code.
 
@@ -123,6 +126,11 @@ demo data and the ticket history, trains the effort model (a few seconds) and se
 decisions, alerts, simulated changes and the activity log are stored in Postgres and survive a
 reload. Run one scan by hand with `uv run python -m app.jobs`; retrain with
 `uv run python -m app.train`.
+
+**Demo accounts.** `seed/accounts.json` holds only password hashes. The passwords are in
+`demo-accounts.local.md` (git-ignored) on the machine that ran
+`uv run python scripts/make_demo_accounts.py`; running it again makes new ones (then
+`uv run python -m app.accounts --reload` updates a database that already has accounts).
 
 **Claude drafting (optional).** Put your key in `backend/.env` (git-ignored) and restart the backend:
 
@@ -179,7 +187,7 @@ and the cost reasoning are in [docs/BACKEND.md](docs/BACKEND.md).
 | `src/api.ts` | The API client; falls back to the bundled sample when the API is unreachable |
 | `seed/` | The fictional data and the shared test cases both the browser and the server must pass |
 | `backend/app/` | FastAPI app: watcher, alerts, Slack, ideas, Claude drafting, effort model, activity log |
-| `backend/migrations/` | Alembic migrations (0001–0010) |
+| `backend/migrations/` | Alembic migrations (0001–0011) |
 | `backend/index.py` | The Lambda entry point: API requests, the scan schedule, migrations |
 | `backend/scripts/` | `dev.py` (local backend), `build_lambda.py` (release package) |
 | `infra/cloudformation.yml` | AWS: S3, CloudFront, the deploy role, the Lambda, API Gateway, schedule, alarms, budget |
@@ -188,9 +196,9 @@ and the cost reasoning are in [docs/BACKEND.md](docs/BACKEND.md).
 
 ## Not built yet
 
-- **Company login.** The demo signs in by picking a fictional person. Real sign-in through the
-  company's SSO (Cognito) replaces only that step; the team rules stay. Slack button clicks are
-  verified by Slack but not yet mapped to a team.
+- **Company login.** Demo accounts have passwords stored in the radar's own database. Real
+  sign-in through the company's SSO (Cognito) would replace that step only; the team rules stay.
+  Slack button clicks are verified by Slack but not yet mapped to a team.
 - **Real catalogs.** The watcher diffs the catalog stored in the demo database; connecting it to a
   real `information_schema` or Databricks Unity Catalog is still to do.
 - **Text similarity.** Ideas are matched to past projects by tag overlap; embedding similarity

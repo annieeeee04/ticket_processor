@@ -11,11 +11,13 @@ from mangum import Mangum
 from sqlalchemy import Connection, Engine, select, text
 from sqlalchemy.exc import SQLAlchemyError
 
-from app import access, alerting, drafting, events, ideas, jobs, queries, runs, slack
+from app import access, accounts, alerting, drafting, events, ideas, jobs, queries, runs, slack
 from app.access import Person
 from app.config import settings
 from app.db import get_engine
 from app.schemas import (
+    ActAsIn,
+    AdminPeopleOut,
     AlertOut,
     AssumptionIn,
     BudgetOut,
@@ -27,6 +29,7 @@ from app.schemas import (
     IdeaOut,
     ModelOut,
     NewIdeaIn,
+    PasswordIn,
     PeopleOut,
     PersonOut,
     RadarOut,
@@ -35,6 +38,7 @@ from app.schemas import (
     ResolveIn,
     RunStepIn,
     ScanOut,
+    SessionOut,
     SignInIn,
     TicketOut,
     UpstreamActionOut,
@@ -114,17 +118,39 @@ def get_ticket(ticket_id: str, conn: Conn):
 # ── Who is signed in ────────────────────────────────────────────────────────────
 
 
-def current_person(radar_person: Annotated[str | None, Cookie()] = None) -> Person | None:
+def current_session(radar_person: Annotated[str | None, Cookie()] = None) -> access.Session | None:
     return access.verify(radar_person)
 
 
-def signed_in(person: Annotated[Person | None, Depends(current_person)]) -> Person:
-    if person is None:
-        raise HTTPException(status_code=401, detail="Sign in first: pick who you are in the header.")
-    return person
+SessionDep = Annotated[access.Session | None, Depends(current_session)]
+
+
+def current_person(session: SessionDep) -> Person | None:
+    return session.person if session else None
+
+
+def signed_in(session: SessionDep) -> Person:
+    if session is None:
+        raise HTTPException(status_code=401, detail="Sign in first (top right).")
+    if session.person is None:
+        raise HTTPException(
+            status_code=403, detail="You are signed in as the admin: pick someone to act as first."
+        )
+    return session.person
 
 
 Me = Annotated[Person, Depends(signed_in)]
+
+
+def admin_only(session: SessionDep) -> access.Session:
+    if session is None:
+        raise HTTPException(status_code=401, detail="Sign in first (top right).")
+    if not session.is_admin:
+        raise HTTPException(status_code=403, detail="Only the admin can do this.")
+    return session
+
+
+Admin = Annotated[access.Session, Depends(admin_only)]
 
 
 def pushed(engine: Engine, result, *what: str):
@@ -137,37 +163,101 @@ def _person_out(p: Person) -> PersonOut:
     return PersonOut(id=p.id, name=p.name, team=p.team, team_name=p.team_name, role=p.role)
 
 
-@api.get("/people", response_model=PeopleOut, response_model_exclude_none=True)
-def people(person: Annotated[Person | None, Depends(current_person)]):
-    """The teams, the fictional people you can sign in as, and who you are now."""
-    return PeopleOut(
-        teams=list(access.TEAMS.values()),
-        people=[_person_out(p) for p in access.PEOPLE.values()],
-        me=_person_out(person) if person else None,
+def _session_out(session: access.Session | None, username: str | None = None) -> SessionOut:
+    if session is None:
+        return SessionOut()
+    return SessionOut(
+        account=username or session.account_id,
+        is_admin=session.is_admin,
+        me=_person_out(session.person) if session.person else None,
     )
 
 
-@api.post("/session", response_model=PersonOut)
-def sign_in(body: SignInIn, request: Request, response: Response):
-    """Demo sign-in: pick a person. Production replaces this with the company's SSO."""
-    person = access.PEOPLE.get(body.person_id)
-    if person is None:
-        raise HTTPException(status_code=404, detail=f"No person {body.person_id}")
+def _set_cookie(request: Request, response: Response, value: str) -> None:
     https = request.headers.get("x-forwarded-proto", request.url.scheme) == "https"
     response.set_cookie(
-        access.COOKIE,
-        access.sign(person.id),
-        max_age=7 * 24 * 3600,
-        httponly=True,
-        samesite="lax",
-        secure=https,
+        access.COOKIE, value, max_age=access.SESSION_DAYS * 86400, httponly=True, samesite="lax", secure=https
     )
-    return _person_out(person)
+
+
+@api.get("/people", response_model=PeopleOut, response_model_exclude_none=True)
+def people(session: SessionDep):
+    """The teams and who is signed in. (The admin finds people with GET /api/admin/people.)"""
+    out = _session_out(session)
+    return PeopleOut(teams=list(access.TEAMS.values()), people=[], me=out.me, session=out)
+
+
+@api.post("/session", response_model=SessionOut, response_model_exclude_none=True)
+def sign_in(
+    body: SignInIn, request: Request, response: Response, engine: Annotated[Engine, Depends(engine_dep)]
+):
+    """Sign in with a username and password. Five wrong passwords lock the account for 15 minutes."""
+    failed = None
+    with engine.begin() as conn:  # commit the failed-attempt count too, so the lockout counts
+        try:
+            row = accounts.sign_in(conn, body.username, body.password)
+        except accounts.SignInFailed as err:
+            failed = err
+    if failed:
+        raise HTTPException(status_code=failed.status, detail=str(failed))
+    _set_cookie(request, response, access.sign(row.id, row.is_admin))
+    return _session_out(access.verify(access.sign(row.id, row.is_admin)), row.username)
 
 
 @api.delete("/session", status_code=204)
 def sign_out(response: Response):
     response.delete_cookie(access.COOKIE)
+
+
+@api.post("/account/password", status_code=204)
+def change_password(body: PasswordIn, session: SessionDep, engine: Annotated[Engine, Depends(engine_dep)]):
+    if session is None:
+        raise HTTPException(status_code=401, detail="Sign in first (top right).")
+    try:
+        with engine.begin() as conn:
+            accounts.change_password(conn, session.account_id, body.current, body.new)
+    except accounts.SignInFailed as err:
+        raise HTTPException(status_code=403, detail=str(err)) from err
+    except ValueError as err:
+        raise HTTPException(status_code=422, detail=str(err)) from err
+
+
+@api.get("/admin/people", response_model=AdminPeopleOut)
+def admin_people(
+    _admin: Admin,
+    q: Annotated[str, Query(max_length=100)] = "",
+    team: Annotated[str, Query(max_length=10)] = "",
+    limit: Annotated[int, Query(ge=1, le=100)] = 25,
+    offset: Annotated[int, Query(ge=0)] = 0,
+):
+    """Everyone the admin can act as, searched by name, role, team or username, a page at a time."""
+    found = access.search_people(q, team)
+    return AdminPeopleOut(total=len(found), people=[_person_out(p) for p in found[offset : offset + limit]])
+
+
+@api.post("/admin/act-as", response_model=SessionOut, response_model_exclude_none=True)
+def act_as(
+    body: ActAsIn,
+    admin: Admin,
+    request: Request,
+    response: Response,
+    engine: Annotated[Engine, Depends(engine_dep)],
+):
+    """The admin acts as someone (or stops). Logged, and every action then names "by admin"."""
+    if body.person_id is not None and body.person_id not in access.PEOPLE:
+        raise HTTPException(status_code=404, detail=f"No person {body.person_id}")
+    value = access.sign(admin.account_id, True, body.person_id)
+    _set_cookie(request, response, value)
+    with engine.begin() as conn:
+        who = access.PEOPLE[body.person_id].label if body.person_id else None
+        events.log(
+            conn,
+            "system",
+            "admin.act_as",
+            f"The admin is now acting as {who}." if who else "The admin stopped acting as anyone.",
+            person=who,
+        )
+    return _session_out(access.verify(value))
 
 
 # ── Watcher and alerts ──────────────────────────────────────────────────────────

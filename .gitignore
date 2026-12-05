@@ -2,6 +2,8 @@ node_modules
 dist
 .DS_Store
 *.local
+# demo passwords (demo-accounts.local.md), never committed
+*.local.md
 
 # backend
 backend/.venv

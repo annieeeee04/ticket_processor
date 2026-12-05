@@ -51,7 +51,7 @@ def test_api_requests_go_to_fastapi(lambda_env):
 
 def test_migrate_is_safe_to_repeat_and_keeps_data(lambda_env):
     result = index.handler({"task": "migrate"}, None)
-    assert result["migration"] == "0010"
+    assert result["migration"] == "0011"
     assert result["seeded"] is False and result["historyLoaded"] == 0  # already there: left alone
 
 
