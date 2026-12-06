@@ -190,7 +190,7 @@ and the cost reasoning are in [docs/BACKEND.md](docs/BACKEND.md).
 | `src/api.ts` | The API client; falls back to the bundled sample when the API is unreachable |
 | `seed/` | The fictional data and the shared test cases both the browser and the server must pass |
 | `backend/app/` | FastAPI app: watcher, alerts, Slack, ideas, Claude drafting, effort model, activity log |
-| `backend/migrations/` | Alembic migrations (0001–0011) |
+| `backend/migrations/` | Alembic migrations (0001–0012) |
 | `backend/index.py` | The Lambda entry point: API requests, the scan schedule, migrations |
 | `backend/scripts/` | `dev.py` (local backend), `build_lambda.py` (release package) |
 | `infra/cloudformation.yml` | AWS: S3, CloudFront, the deploy role, the Lambda, API Gateway, schedule, alarms, budget |

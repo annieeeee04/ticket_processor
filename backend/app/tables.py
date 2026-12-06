@@ -328,6 +328,27 @@ accounts = Table(
     Column("password_changed_at", DateTime(timezone=True)),
 )
 
+# Asking to change your username or password (app/accounts.py). The admin approves or rejects;
+# only then does the change apply. A new password is kept only as its hash.
+ACCOUNT_REQUEST_KINDS = ("username", "password")
+ACCOUNT_REQUEST_STATUSES = ("pending", "approved", "rejected", "cancelled")
+account_requests = Table(
+    "account_requests",
+    metadata,
+    Column("id", Integer, Identity(), primary_key=True),
+    Column("account_id", Text, ForeignKey("accounts.id", ondelete="CASCADE"), nullable=False, index=True),
+    Column("kind", Text, nullable=False),
+    Column("new_username", Text),
+    Column("password_hash", Text),
+    Column("status", Text, nullable=False, server_default=text("'pending'")),
+    Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+    Column("decided_at", DateTime(timezone=True)),
+    Column("decided_by", Text),
+    Column("note", Text),
+    CheckConstraint(_in("kind", ACCOUNT_REQUEST_KINDS), name="kind"),
+    CheckConstraint(_in("status", ACCOUNT_REQUEST_STATUSES), name="status"),
+)
+
 # Open pages to push changes to (app/live.py): API Gateway WebSocket connection ids.
 live_connections = Table(
     "live_connections",

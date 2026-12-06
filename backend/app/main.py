@@ -11,11 +11,15 @@ from mangum import Mangum
 from sqlalchemy import Connection, Engine, select, text
 from sqlalchemy.exc import SQLAlchemyError
 
-from app import access, accounts, alerting, drafting, events, ideas, jobs, queries, runs, slack
+from app import access, accounts, alerting, drafting, events, ideas, jobs, queries, runs, slack, tables
 from app.access import Person
 from app.config import settings
 from app.db import get_engine
 from app.schemas import (
+    AccountDecisionIn,
+    AccountRequestIn,
+    AccountRequestOut,
+    AccountSettingsOut,
     ActAsIn,
     AdminPeopleOut,
     AlertOut,
@@ -29,7 +33,6 @@ from app.schemas import (
     IdeaOut,
     ModelOut,
     NewIdeaIn,
-    PasswordIn,
     PeopleOut,
     PersonOut,
     RadarOut,
@@ -203,9 +206,15 @@ def _set_cookie(request: Request, response: Response, value: str) -> None:
 
 
 @api.get("/people", response_model=PeopleOut, response_model_exclude_none=True)
-def people(session: SessionDep):
+def people(session: SessionDep, engine: Annotated[Engine, Depends(engine_dep)]):
     """The teams and who is signed in. (The admin finds people with GET /api/admin/people.)"""
-    out = _session_out(session)
+    username = None
+    if session is not None:  # the username can change (Settings); the account id doesn't
+        with engine.connect() as conn:
+            username = conn.execute(
+                select(tables.accounts.c.username).where(tables.accounts.c.id == session.account_id)
+            ).scalar_one_or_none()
+    out = _session_out(session, username)
     return PeopleOut(
         teams=list(access.TEAMS.values()),
         people=[],
@@ -246,17 +255,72 @@ def sign_out(response: Response):
     response.delete_cookie(access.COOKIE)
 
 
-@api.post("/account/password", status_code=204)
-def change_password(body: PasswordIn, session: SessionDep, engine: Annotated[Engine, Depends(engine_dep)]):
-    if session is None:
-        raise HTTPException(status_code=401, detail="Sign in first (top right).")
+def _refused(err: Exception) -> HTTPException:
+    if isinstance(err, accounts.SignInFailed):
+        return HTTPException(status_code=403, detail=str(err))
+    return HTTPException(status_code=getattr(err, "status", 422), detail=str(err))
+
+
+@api.get("/account/settings", response_model=AccountSettingsOut, response_model_exclude_none=True)
+def account_settings(session: Annotated[access.Session, SignedIn], conn: Conn):
+    """Your username, how many changes you have left, and your recent change requests."""
+    return accounts.settings_of(conn, session.account_id, session.is_admin)
+
+
+@api.post("/account/requests", response_model=AccountRequestOut, response_model_exclude_none=True)
+def request_account_change(
+    body: AccountRequestIn,
+    session: Annotated[access.Session, SignedIn],
+    engine: Annotated[Engine, Depends(engine_dep)],
+):
+    """Ask to change your username or password. The admin approves it before it applies."""
     try:
         with engine.begin() as conn:
-            accounts.change_password(conn, session.account_id, body.current, body.new)
-    except accounts.SignInFailed as err:
-        raise HTTPException(status_code=403, detail=str(err)) from err
-    except ValueError as err:
-        raise HTTPException(status_code=422, detail=str(err)) from err
+            return accounts.request_change(
+                conn,
+                session.account_id,
+                body.kind,
+                body.current,
+                new_username=body.username,
+                new_password=body.password,
+            )
+    except (accounts.SignInFailed, accounts.RequestRefused) as err:
+        raise _refused(err) from err
+
+
+@api.post("/account/requests/{request_id}/cancel", status_code=204)
+def cancel_account_request(
+    request_id: int,
+    session: Annotated[access.Session, SignedIn],
+    engine: Annotated[Engine, Depends(engine_dep)],
+):
+    try:
+        with engine.begin() as conn:
+            accounts.cancel_request(conn, session.account_id, request_id)
+    except accounts.RequestRefused as err:
+        raise _refused(err) from err
+
+
+@api.get("/admin/account-requests", response_model=list[AccountRequestOut], response_model_exclude_none=True)
+def admin_account_requests(_admin: Admin, conn: Conn):
+    """Username and password changes waiting for the admin, oldest first."""
+    return accounts.pending_requests(conn)
+
+
+@api.post(
+    "/admin/account-requests/{request_id}", response_model=AccountRequestOut, response_model_exclude_none=True
+)
+def decide_account_request(
+    request_id: int,
+    body: AccountDecisionIn,
+    _admin: Admin,
+    engine: Annotated[Engine, Depends(engine_dep)],
+):
+    try:
+        with engine.begin() as conn:
+            return accounts.decide_request(conn, request_id, body.approve, body.note)
+    except accounts.RequestRefused as err:
+        raise _refused(err) from err
 
 
 @api.get("/admin/people", response_model=AdminPeopleOut)

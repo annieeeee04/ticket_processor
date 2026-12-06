@@ -32,12 +32,14 @@ import {
 } from './access';
 import { ActivityLog, LOG_PAGE, MAX_LOG_ENTRIES, NO_FILTER, timeWindow, type LogEntry, type LogFilter } from './ActivityLog';
 import { AccountDialog, type AccountView } from './Account';
+import { SettingsDialog } from './Settings';
+import { useTheme } from './theme';
 import { useIdleSignOut } from './idle';
 import { Modal } from './Modal';
 import { ResizeHandle, useSplit } from './ResizeHandle';
 import { DecisionCard, type Decision } from './DecisionCard';
 import { evaluateIdea, type Recommendation } from './evaluate';
-import { PRIORITY_COLOR, Radar, type Hit, type RadarFocus } from './Radar';
+import { PRIORITY_COLOR, Radar, type Hit, type MapChange, type RadarFocus } from './Radar';
 import { analyzeImpact, diffSources, type Change, type Level } from './watcher';
 
 type Tab = 'console' | 'tickets' | 'alerts' | 'details' | 'log' | 'simulate';
@@ -52,6 +54,7 @@ interface Alert {
   fix: string;
   status: 'open' | 'held' | 'approved' | 'logged';
   detectedAt: string;
+  detectedMs: number; // for "recent" on the map
   latencySec: number | null;
   resolvedBy?: string;
   requests: AlertRequest[];
@@ -93,6 +96,7 @@ function fromServer(a: ServerAlert): Alert {
     fix: a.fix,
     status: a.status,
     detectedAt: timeOf(a.detectedAt),
+    detectedMs: Date.parse(a.detectedAt),
     latencySec: a.latencySec ?? null,
     resolvedBy: a.resolvedBy,
     requests: a.requests ?? [],
@@ -226,6 +230,20 @@ export default function App({
   const changedSources = useMemo(() => new Set(activeAlerts.map((a) => a.change.sourceId)), [activeAlerts]);
   // Level 1: changed, but no open ticket reads what changed. Marked on the map, not red.
   const loggedSources = useMemo(() => new Set(alerts.filter((a) => a.status === 'logged').map((a) => a.change.sourceId)), [alerts]);
+  // Notes on the map: open changes, and Level 1 changes from the last day (newest first, at most 4).
+  const mapChanges = useMemo(
+    (): MapChange[] =>
+      alerts
+        .filter((a) => a.status === 'open' || a.status === 'held' || (a.status === 'logged' && Date.now() - a.detectedMs < 24 * 3600_000))
+        .sort((a, b) => b.detectedMs - a.detectedMs)
+        .filter((a, i, all) => all.findIndex((b) => b.change.sourceId === a.change.sourceId) === i) // one note per table
+        .slice(0, 4)
+        .map((a) => ({ alertId: a.id, level: a.level, status: a.status, change: a.change, direct: a.direct, downstream: a.downstream, detectedAt: a.detectedAt })),
+    [alerts],
+  );
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [theme, setTheme] = useTheme();
+  const [pendingForAdmin, setPendingForAdmin] = useState(0);
   const [shownAlertId, setShownAlertId] = useState<number | null>(null);
   const shownAlert = alerts.find((a) => a.id === shownAlertId) ?? null;
 
@@ -281,6 +299,23 @@ export default function App({
   // scan every few seconds while open, and a schedule scans when nobody is looking. With the
   // offline sample, the same logic (src/watcher.ts) runs here in the browser.
   const serverMode = origin === 'api';
+
+  // Settings: the admin sees how many username or password requests wait for them.
+  function refreshAccount() {
+    if (!serverMode) return;
+    server
+      .session()
+      .then((s) => s.account && setSession(s))
+      .catch(() => {});
+    if (session?.isAdmin)
+      server
+        .accountSettings()
+        .then((a) => setPendingForAdmin(a.pendingForAdmin ?? 0))
+        .catch(() => {});
+  }
+  useEffect(() => {
+    if (serverMode && session?.isAdmin) refreshAccount();
+  }, [serverMode, session?.isAdmin]); // eslint-disable-line react-hooks/exhaustive-deps
   const [serverReadOnly, setServerReadOnly] = useState(false);
 
   function announce(created: Alert[]) {
@@ -523,6 +558,7 @@ export default function App({
         ...impact,
         status: impact.level === 1 ? 'logged' : 'open',
         detectedAt: now(),
+        detectedMs: Date.now(),
         latencySec: latency,
         requests: [],
         runs: [],
@@ -942,8 +978,36 @@ export default function App({
               'Sign in'
             )}
           </button>
+          <button
+            className="settings-button"
+            onClick={() => {
+              setSettingsOpen(true);
+              refreshAccount();
+            }}
+            title="Settings: page colours, your username and password"
+          >
+            <span aria-hidden>⚙</span> Settings
+            {session?.isAdmin && pendingForAdmin > 0 && (
+              <span className="count-badge" title={`${pendingForAdmin} request${pendingForAdmin === 1 ? '' : 's'} to approve`}>
+                {pendingForAdmin}
+              </span>
+            )}
+          </button>
         </div>
       </header>
+      {settingsOpen && (
+        <SettingsDialog
+          serverMode={serverMode && !!session?.account}
+          isAdmin={!!session?.isAdmin}
+          theme={theme}
+          onTheme={setTheme}
+          onAccountChanged={refreshAccount}
+          onClose={() => {
+            setSettingsOpen(false);
+            refreshAccount();
+          }}
+        />
+      )}
       {secondsLeft !== null && (
         <div className="idle-warning" role="alert">
           <span>
@@ -965,6 +1029,10 @@ export default function App({
           onSignOut={signOut}
           onPickOffline={pickOffline}
           onView={setAccountView}
+          onOpenSettings={() => {
+            setAccountView(null);
+            setSettingsOpen(true);
+          }}
           onClose={() => setAccountView(null)}
         />
       )}
@@ -980,6 +1048,11 @@ export default function App({
             selectedId={selected}
             onSelect={select}
             focus={radarFocus}
+            changes={mapChanges}
+            onOpenChange={(id) => {
+              setShownAlertId(id);
+              setTab('alerts');
+            }}
             onClearFocus={() => {
               if (shownAlert) return setShownAlertId(null); // back to the ticket or idea, if one is picked
               if (selected && selected !== 'console') return setSelected(null);
