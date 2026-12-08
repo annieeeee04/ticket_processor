@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from 'react';
 import {
   forceCollide,
   forceLink,
@@ -11,6 +11,7 @@ import {
   type SimulationNodeDatum,
 } from 'd3-force';
 import { TEAMS, chainOf, keyNumber, teamOf, type Priority, type Source, type TeamKey, type Ticket } from './data';
+import type { Change, Level } from './watcher';
 
 // An Obsidian-style graph view laid out like a radar.
 // Each team owns a slice of the circle, in the order work flows (Product → Database → Data
@@ -20,6 +21,17 @@ import { TEAMS, chainOf, keyNumber, teamOf, type Priority, type Source, type Tea
 // With thousands of tickets the map shows a filtered, capped set; search finds the rest.
 
 export type Hit = 'direct' | 'downstream';
+
+/** A table change to call out on the map, with what it means. */
+export interface MapChange {
+  alertId: number;
+  level: Level;
+  status: 'open' | 'held' | 'approved' | 'logged';
+  change: Change;
+  direct: string[];
+  downstream: string[];
+  detectedAt: string;
+}
 
 export interface RadarFocus {
   /** Node ids to keep lit: tickets, tables and services, 'console'. */
@@ -41,9 +53,140 @@ interface Props {
   /** What to single out (a picked idea's tickets, or an alert's table and tickets): everything else fades. */
   focus?: RadarFocus | null;
   onClearFocus?: () => void;
+  /** Recent changes: each gets a note on the map saying what changed and what it affects. */
+  changes?: MapChange[];
+  onOpenChange?: (alertId: number) => void;
 }
 
 const GUIDE_SEEN = 'radar-guide-seen';
+const CLOSED_NOTES = 'radar-closed-change-notes';
+
+const KIND_LABEL: Record<Change['kind'], string> = {
+  column_renamed: 'Column renamed',
+  column_dropped: 'Column dropped',
+  column_added: 'Column added',
+  moved: 'Moved to another system',
+  stale: 'Stopped updating',
+};
+
+function closedNotes(): Set<number> {
+  try {
+    return new Set(JSON.parse(sessionStorage.getItem(CLOSED_NOTES) ?? '[]') as number[]);
+  } catch {
+    return new Set();
+  }
+}
+
+const NOTE_W = 272;
+const NOTE_H = 250; // about the tallest a note gets; keeps notes apart and inside the map
+
+/** The note on the map next to a changed table: what changed, who owns it, what it affects. */
+function ChangeNote({
+  c,
+  source,
+  readers,
+  left,
+  top,
+  side,
+  tip,
+  onClose,
+  onOpen,
+  onPick,
+}: {
+  c: MapChange;
+  source?: Source;
+  readers: Ticket[];
+  left: number;
+  top: number;
+  side: 'left' | 'right';
+  /** How far down the note its table is, for the little pointer. */
+  tip: number;
+  onClose: () => void;
+  onOpen?: () => void;
+  onPick: (id: string) => void;
+}) {
+  const ch = c.change;
+  const what =
+    ch.kind === 'column_renamed' ? (
+      <>
+        <code>{ch.column}</code> → <code>{ch.newColumn}</code>
+      </>
+    ) : ch.kind === 'column_dropped' ? (
+      <>
+        <code>{ch.column}</code> removed
+      </>
+    ) : ch.kind === 'column_added' ? (
+      <>
+        new column <code>{ch.column}</code>
+      </>
+    ) : ch.kind === 'moved' ? (
+      <>
+        {ch.from} → {ch.to}
+      </>
+    ) : (
+      <>last update {source?.lastUpdatedDaysAgo ?? '?'} days ago</>
+    );
+  const keys = (ids: string[]) =>
+    ids.slice(0, 4).map((id) => (
+      <button key={id} className="link note-key" onClick={() => onPick(id)}>
+        {id}
+      </button>
+    ));
+  const tag = c.level === 1 ? 'Level 1 · logged only' : `Level ${c.level} · ${c.status === 'held' ? 'on hold' : 'needs a decision'}`;
+  return (
+    <div className={`change-note level-${c.level} from-${side}`} style={{ left, top, width: NOTE_W, '--tip': `${tip}px` } as CSSProperties} role="note" aria-label={`Change to ${source?.name ?? ch.sourceId}`}>
+      <div className="note-head">
+        <span className="note-tag">{tag}</span>
+        <button className="ghost note-close" onClick={onClose} aria-label="Close this note">
+          ✕
+        </button>
+      </div>
+      <div className="note-title">
+        <b>{source?.name ?? ch.sourceId}</b> <span className="note-kind">{KIND_LABEL[ch.kind]}</span>
+      </div>
+      <div className="note-what">{what}</div>
+      <dl className="note-facts">
+        <dt>Upstream</dt>
+        <dd>
+          {source ? `${source.owner} · ${source.system}` : 'unknown owner'}
+        </dd>
+        <dt>Downstream</dt>
+        <dd>
+          {c.direct.length ? (
+            <>
+              {c.direct.length} read{c.direct.length === 1 ? 's' : ''} it: {keys(c.direct)}
+              {c.direct.length > 4 ? ' …' : ''}
+              {c.downstream.length ? `; ${c.downstream.length} more come after` : ''}
+            </>
+          ) : readers.length ? (
+            <>
+              nothing reads {ch.column ? <code>{ch.column}</code> : 'what changed'}; {readers.length} open ticket{readers.length === 1 ? '' : 's'} read
+              other columns: {keys(readers.map((t) => t.id))}
+            </>
+          ) : (
+            'no open ticket reads this table'
+          )}
+        </dd>
+        <dt>Impact</dt>
+        <dd>
+          {c.level === 1
+            ? 'None expected. Logged so the owners of those tickets know.'
+            : c.level === 3
+              ? 'Work that reads it may break now. Approve a fix or hold it.'
+              : 'Tickets after it may need changes. Check before they start.'}
+        </dd>
+      </dl>
+      <div className="note-foot">
+        <span className="muted small">Found at {c.detectedAt}</span>
+        {onOpen && (
+          <button className="note-open" onClick={onOpen}>
+            Open alert
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
 
 function seenGuide(): boolean {
   try {
@@ -92,11 +235,15 @@ function Guide({ onClose }: { onClose: () => void }) {
           ticket reads that table”.
         </li>
         <li>
-          <span className="key key-alert" /> <b>Red</b>: a table changed without notice, and the tickets that read it. <span className="key key-warn" />{' '}
-          <b>Yellow dashed</b>: tickets that come after those and may be affected.
+          <span className="key key-alert" /> <b>Red pulsing ring</b>: a table changed without notice, and the tickets that read it.{' '}
+          <span className="key key-warn" /> <b>Yellow dashed ring</b>: tickets that come after those and may be affected.
         </li>
         <li>
-          <span className="key key-logged" /> <b>Grey dashed ring</b>: a table changed, but no open ticket reads what changed. Logged only.
+          <span className="key key-logged" /> <b>Pink, with a double ring</b>: a table changed, but no open ticket reads what changed. Logged only.
+        </li>
+        <li>
+          A <b>note beside each changed table</b> says what changed (renamed, dropped, moved…), who owns it, and which tickets it affects. ✕ folds it
+          into a small <b>!</b>; click that to open it again.
         </li>
       </ul>
       <p className="muted">
@@ -133,16 +280,19 @@ interface Drag {
   moved: boolean;
 }
 
+// Colours are the theme's CSS variables (styles.css), so the map follows light and dark.
 export const PRIORITY_COLOR: Record<Priority, string> = {
-  major: '#e9973f',
-  medium: '#5aa9e6',
-  low: '#8a8f98',
+  major: 'var(--prio-major)',
+  medium: 'var(--prio-medium)',
+  low: 'var(--prio-low)',
 };
-const ACCENT = '#8b6cef';
-const ALERT = '#e5484d';
-const WARN = '#e9b949';
-const SOURCE_FILL = '#6f6f78';
-const BG = '#1e1e1e';
+const ACCENT = 'var(--accent)';
+const ALERT = 'var(--alert)';
+const WARN = 'var(--caution)';
+const CHANGED = 'var(--changed)';
+const SOURCE_FILL = 'var(--map-source)';
+const EDGE = 'var(--map-edge)';
+const BG = 'var(--bg)';
 const SOURCE_R = 300;
 
 const INNER_R = 70; // first project ring
@@ -171,7 +321,19 @@ function circularMean(angles: number[]) {
   return Math.atan2(y, x);
 }
 
-export function Radar({ tickets: allTickets, sources, changedSources, loggedSources, hits, selectedId, onSelect, focus, onClearFocus }: Props) {
+export function Radar({
+  tickets: allTickets,
+  sources,
+  changedSources,
+  loggedSources,
+  hits,
+  selectedId,
+  onSelect,
+  focus,
+  onClearFocus,
+  changes = [],
+  onOpenChange,
+}: Props) {
   const [guide, setGuide] = useState(() => !seenGuide());
   function closeGuide() {
     setGuide(false);
@@ -182,6 +344,20 @@ export function Radar({ tickets: allTickets, sources, changedSources, loggedSour
     }
   }
   const svgRef = useRef<SVGSVGElement>(null);
+  const wrapRef = useRef<HTMLDivElement>(null);
+  const [closed, setClosed] = useState(closedNotes);
+  const [front, setFront] = useState<number | null>(null); // a pin someone opened gets placed first
+  function setNoteClosed(id: number, yes: boolean) {
+    const next = new Set(closed);
+    if (yes) next.add(id);
+    else next.delete(id);
+    setClosed(next);
+    try {
+      sessionStorage.setItem(CLOSED_NOTES, JSON.stringify([...next]));
+    } catch {
+      // private mode: closed for this visit only
+    }
+  }
   const simRef = useRef<Simulation<GNode, GLink> | null>(null);
   const nodesRef = useRef<GNode[]>([]);
   const linksRef = useRef<GLink[]>([]);
@@ -331,6 +507,15 @@ export function Radar({ tickets: allTickets, sources, changedSources, loggedSour
     return pt.matrixTransform(svg.getScreenCTM()!.inverse());
   }
 
+  // The notes are placed in page pixels, so they move when the map's box changes size.
+  useEffect(() => {
+    const wrap = wrapRef.current;
+    if (!wrap || typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(() => setFrame((f) => f + 1));
+    ro.observe(wrap);
+    return () => ro.disconnect();
+  }, []);
+
   // Scroll to zoom around the cursor. Needs a non-passive listener to stop page scroll.
   useEffect(() => {
     const svg = svgRef.current!;
@@ -407,8 +592,44 @@ export function Radar({ tickets: allTickets, sources, changedSources, loggedSour
   const lit = (id: string) => (hovered ? id === hovered || neighbors.has(id) : inFocus(id));
   const zoomLabelAlpha = clamp((view.k - 0.55) / 0.35, 0, 1);
 
+  // Where each change note goes: beside its table, on whichever side has room, never on top of
+  // another note. Closed notes leave a small "!" on the table that opens them again.
+  function toWrap(x: number, y: number) {
+    const svg = svgRef.current;
+    const wrap = wrapRef.current;
+    const ctm = svg?.getScreenCTM();
+    if (!svg || !wrap || !ctm) return null;
+    const pt = svg.createSVGPoint();
+    pt.x = view.x + x * view.k;
+    pt.y = view.y + y * view.k;
+    const p = pt.matrixTransform(ctm);
+    const box = wrap.getBoundingClientRect();
+    return { x: p.x - box.left, y: p.y - box.top, w: box.width, h: box.height };
+  }
+  const nodeById = new Map(nodesRef.current.map((n) => [n.id, n]));
+  const placed: { top: number; left: number }[] = [];
+  const notes = [...changes].sort((a, b) => Number(b.alertId === front) - Number(a.alertId === front)).flatMap((c) => {
+    const n = nodeById.get(c.change.sourceId);
+    const at = n && toWrap(n.x ?? 0, n.y ?? 0);
+    if (!n || !at) return [];
+    const gap = radius(n) * view.k + 14;
+    const preferred: 'left' | 'right' = at.x + gap + NOTE_W <= at.w || at.x < at.w / 2 ? 'right' : 'left';
+    const maxTop = Math.max(4, at.h - NOTE_H);
+    const leftOf = (side: 'left' | 'right') => clamp(side === 'right' ? at.x + gap : at.x - gap - NOTE_W, 4, Math.max(4, at.w - NOTE_W - 4));
+    const base = clamp(at.y - 40, 4, maxTop);
+    // Beside the table on its roomier side, then a little above or below, then the other side.
+    const tries = (['right', 'left'] as const)
+      .slice()
+      .sort((a) => (a === preferred ? -1 : 1))
+      .flatMap((side) => [base, base - NOTE_H + 60, base + NOTE_H - 60].map((t) => ({ side, left: leftOf(side), top: clamp(t, 4, maxTop) })));
+    const free = tries.find((t) => placed.every((p) => Math.abs(p.left - t.left) >= NOTE_W || Math.abs(p.top - t.top) >= NOTE_H));
+    if (closed.has(c.alertId) || !free) return [{ c, at, left: 0, top: 0, side: preferred, pin: true }]; // no room: a pin
+    placed.push(free);
+    return [{ c, at, ...free, pin: false }];
+  });
+
   return (
-    <div className="graph-wrap">
+    <div className="graph-wrap" ref={wrapRef}>
       <div className="map-tools">
         <div className="map-search">
           <input
@@ -483,13 +704,13 @@ export function Radar({ tickets: allTickets, sources, changedSources, loggedSour
       >
         <defs>
           {[
-            ['arrow', '#6b6b75'],
+            ['arrow', EDGE],
             ['arrow-accent', ACCENT],
             ['arrow-alert', ALERT],
             ['arrow-warn', WARN],
           ].map(([id, color]) => (
             <marker key={id} id={id} viewBox="0 0 10 10" refX="9" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
-              <path d="M0 0L10 5L0 10z" fill={color} />
+              <path d="M0 0L10 5L0 10z" style={{ fill: color }} />
             </marker>
           ))}
         </defs>
@@ -534,7 +755,7 @@ export function Radar({ tickets: allTickets, sources, changedSources, loggedSour
             const amber = l.kind === 'after' && hits.has(s.id) && hits.get(t.id) === 'downstream';
             const touches = !!hovered && (s.id === hovered || t.id === hovered);
             const draft = ticketById.get(t.id)?.status === 'draft';
-            const base = l.kind === 'start' || l.kind === 'return' ? ACCENT : '#6b6b75';
+            const base = l.kind === 'start' || l.kind === 'return' ? ACCENT : EDGE;
             const stroke = red ? ALERT : amber ? WARN : touches ? ACCENT : base;
             const marker = red ? 'arrow-alert' : amber ? 'arrow-warn' : touches || l.kind === 'start' || l.kind === 'return' ? 'arrow-accent' : 'arrow';
             const quiet = l.kind === 'start' || l.kind === 'return' ? 0.35 : l.kind === 'reads' ? 0.45 : 0.75;
@@ -560,7 +781,7 @@ export function Radar({ tickets: allTickets, sources, changedSources, loggedSour
                 y1={sy}
                 x2={ex}
                 y2={ey}
-                stroke={stroke}
+                style={{ stroke }}
                 strokeWidth={red || amber ? 2 : touches ? 1.6 : 1}
                 strokeDasharray={red || amber ? undefined : draft || l.kind === 'reads' ? '4 4' : undefined}
                 opacity={opacity}
@@ -610,19 +831,23 @@ export function Radar({ tickets: allTickets, sources, changedSources, loggedSour
                 onPointerLeave={() => !dragRef.current && setHovered(null)}
               >
                 {(hit === 'direct' || changed) && <circle cx={x} cy={y} r={r + 6} className="pulse" />}
-                {logged && <circle cx={x} cy={y} r={r + 5} className="logged-ring" />}
-                {hit === 'downstream' && <circle cx={x} cy={y} r={r + 4} fill="none" stroke={WARN} strokeWidth={1.5} strokeDasharray="3 2" />}
-                {(isSelected || isHover) && <circle cx={x} cy={y} r={r + 4} fill="none" stroke={ACCENT} strokeWidth={1.5} />}
+                {logged && (
+                  <>
+                    <circle cx={x} cy={y} r={r + 4} className="logged-ring" />
+                    <circle cx={x} cy={y} r={r + 9} className="logged-halo" />
+                  </>
+                )}
+                {hit === 'downstream' && <circle cx={x} cy={y} r={r + 4} fill="none" style={{ stroke: WARN }} strokeWidth={1.5} strokeDasharray="3 2" />}
+                {(isSelected || isHover) && <circle cx={x} cy={y} r={r + 4} fill="none" style={{ stroke: ACCENT }} strokeWidth={1.5} />}
                 <circle
                   cx={x}
                   cy={y}
                   r={r}
-                  fill={draft ? BG : color}
-                  stroke={draft ? color : 'none'}
+                  style={{ fill: draft ? BG : logged ? CHANGED : color, stroke: draft ? color : 'none' }}
                   strokeWidth={draft ? 1.5 : 0}
                   strokeDasharray={draft ? '3 2' : undefined}
                 />
-                {ticket?.status === 'in_progress' && <circle cx={x} cy={y} r={2.5} fill={BG} />}
+                {ticket?.status === 'in_progress' && <circle cx={x} cy={y} r={2.5} style={{ fill: BG }} />}
                 <text x={x} y={y + r + 12} className={`glabel ${emphasized ? 'strong' : ''}`} opacity={labelOpacity}>
                   {label}
                 </text>
@@ -636,6 +861,37 @@ export function Radar({ tickets: allTickets, sources, changedSources, loggedSour
           })}
         </g>
       </svg>
+      {notes.map(({ c, at, left, top, side, pin }) =>
+        pin ? (
+          <button
+            key={c.alertId}
+            className={`note-pin level-${c.level}`}
+            style={{ left: at.x + 8, top: at.y - 26 }}
+            onClick={() => {
+              setNoteClosed(c.alertId, false);
+              setFront(c.alertId);
+            }}
+            title={`${c.change.summary}: show the note`}
+            aria-label={`Show the note about ${c.change.summary}`}
+          >
+            !
+          </button>
+        ) : (
+          <ChangeNote
+            key={c.alertId}
+            c={c}
+            source={sourceById.get(c.change.sourceId)}
+            readers={allTickets.filter((t) => t.status !== 'done' && t.uses.some((u) => u.source === c.change.sourceId))}
+            left={left}
+            top={top}
+            side={side}
+            tip={clamp(at.y - top - 5, 14, NOTE_H - 24)}
+            onClose={() => setNoteClosed(c.alertId, true)}
+            onOpen={onOpenChange && (() => onOpenChange(c.alertId))}
+            onPick={onSelect}
+          />
+        ),
+      )}
       {focus && (
         <div className="focus-banner">
           <span>

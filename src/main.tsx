@@ -7,6 +7,9 @@ import { server, type SessionInfo } from './api';
 import type { RadarData } from './data';
 import { DEMO } from './demoData';
 import './styles.css';
+import { applyTheme, storedTheme } from './theme';
+
+applyTheme(storedTheme()); // before the first paint
 
 // Sign in first, then open the radar. The API answers who is signed in (GET /api/people); its
 // data needs a session. Without a reachable API the bundled sample opens instead (still behind

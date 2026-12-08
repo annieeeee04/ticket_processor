@@ -5,12 +5,12 @@ from collections.abc import Iterator
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import Engine, update
+from sqlalchemy import Engine, delete, update
 
 from app import access
 from app.config import REPO_ROOT, settings
 from app.passwords import check_password, hash_password, new_password
-from app.tables import accounts
+from app.tables import account_requests, accounts
 from tests.conftest import TEST_HASH, TEST_PASSWORD, sign_in
 
 
@@ -20,8 +20,13 @@ def demo(engine: Engine, client: TestClient, monkeypatch) -> Iterator[TestClient
     client.cookies.clear()
     yield client
     client.cookies.clear()
-    with engine.begin() as conn:  # undo lockouts and password changes for the other tests
-        conn.execute(update(accounts).values(password_hash=TEST_HASH, failed_attempts=0, locked_until=None))
+    with engine.begin() as conn:  # undo lockouts, password and username changes for the other tests
+        conn.execute(delete(account_requests))
+        conn.execute(
+            update(accounts).values(
+                username=accounts.c.id, password_hash=TEST_HASH, failed_attempts=0, locked_until=None
+            )
+        )
 
 
 def session(client: TestClient) -> dict:
@@ -117,15 +122,103 @@ def test_the_admin_searches_and_filters_people(demo: TestClient):
     assert page["total"] == len(access.PEOPLE) and len(page["people"]) == len(access.PEOPLE) - 10
 
 
-def test_changing_your_password(demo: TestClient):
+def ask(client: TestClient, kind: str, current: str = TEST_PASSWORD, **new):
+    return client.post("/api/account/requests", json={"kind": kind, "current": current, **new})
+
+
+def test_a_password_change_waits_for_the_admin(demo: TestClient):
     sign_in(demo, "kenji")
-    url = "/api/account/password"
-    assert demo.post(url, json={"current": "wrong", "new": "a-new-password"}).status_code == 403
-    assert demo.post(url, json={"current": TEST_PASSWORD, "new": "short"}).status_code == 422
-    assert demo.post(url, json={"current": TEST_PASSWORD, "new": "a-new-password"}).status_code == 204
+    assert ask(demo, "password", "wrong", password="a-new-password").status_code == 403
+    assert ask(demo, "password", password="short").status_code == 422
+    req = ask(demo, "password", password="a-new-password").json()
+    assert req["status"] == "pending" and "passwordHash" not in req
+    assert ask(demo, "password", password="another-password").status_code == 409  # one at a time
+    settings_ = demo.get("/api/account/settings").json()
+    assert settings_["needsApproval"] is True
+    assert {lim["kind"]: lim["used"] for lim in settings_["limits"]} == {"password": 1, "username": 0}
+    # Nothing changes until the admin approves.
+    demo.delete("/api/session")
+    assert (
+        demo.post("/api/session", json={"username": "kenji", "password": "a-new-password"}).status_code == 401
+    )
+    assert demo.post(f"/api/admin/account-requests/{req['id']}", json={"approve": True}).status_code == 401
+    sign_in(demo, "kenji")
+    assert demo.get("/api/admin/account-requests").status_code == 403  # employees can't approve
+    demo.delete("/api/session")
+    sign_in(demo, "admin")
+    queue = demo.get("/api/admin/account-requests").json()
+    assert [(r["account"], r["kind"]) for r in queue] == [("kenji", "password")]
+    assert demo.get("/api/account/settings").json()["pendingForAdmin"] == 1
+    done = demo.post(f"/api/admin/account-requests/{req['id']}", json={"approve": True}).json()
+    assert done["status"] == "approved"
+    assert demo.post(f"/api/admin/account-requests/{req['id']}", json={"approve": True}).status_code == 404
     demo.delete("/api/session")
     assert demo.post("/api/session", json={"username": "kenji", "password": TEST_PASSWORD}).status_code == 401
     sign_in(demo, "kenji", "a-new-password")
+
+
+def test_a_username_change_signs_in_with_the_new_name(demo: TestClient):
+    sign_in(demo, "raj")
+    assert ask(demo, "username", username="Lena").status_code == 409  # taken (case doesn't matter)
+    assert ask(demo, "username", username="r").status_code == 422
+    assert ask(demo, "username", username="raj").status_code == 422  # already yours
+    req = ask(demo, "username", username="raj.patel").json()
+    assert (req["newUsername"], req["status"]) == ("raj.patel", "pending")
+    demo.delete("/api/session")
+    sign_in(demo, "admin")
+    rejected = demo.post(
+        f"/api/admin/account-requests/{req['id']}", json={"approve": False, "note": "Keep it short"}
+    ).json()
+    assert (rejected["status"], rejected["note"]) == ("rejected", "Keep it short")
+    demo.delete("/api/session")
+    sign_in(demo, "raj")
+    mine = demo.get("/api/account/settings").json()
+    assert mine["requests"][0]["status"] == "rejected"
+    assert mine["limits"][1] == {
+        "kind": "username",
+        "max": 3,
+        "window": "30 days",
+        "used": 0,
+    }  # rejected: free
+    req = ask(demo, "username", username="raj.patel").json()
+    demo.delete("/api/session")
+    sign_in(demo, "admin")
+    demo.post(f"/api/admin/account-requests/{req['id']}", json={"approve": True})
+    demo.delete("/api/session")
+    assert demo.post("/api/session", json={"username": "raj", "password": TEST_PASSWORD}).status_code == 401
+    sign_in(demo, "raj.patel")
+    assert session(demo)["account"] == "raj.patel" and session(demo)["me"]["id"] == "raj"
+    log = demo.get("/api/events").json()
+    assert any(e["kind"] == "account.approved" and "raj.patel" in e["text"] for e in log)
+
+
+def test_changes_are_limited(demo: TestClient, engine: Engine):
+    sign_in(demo, "maya")
+    for n in range(3):
+        req = ask(demo, "password", password=f"new-password-{n}").json()
+        with engine.begin() as conn:  # the admin approves each one
+            conn.execute(
+                update(account_requests).where(account_requests.c.id == req["id"]).values(status="approved")
+            )
+    res = ask(demo, "password", password="new-password-4")
+    assert res.status_code == 429 and "3 times in 30 minutes" in res.json()["detail"]
+    limit = demo.get("/api/account/settings").json()["limits"][0]
+    assert limit["used"] == 3 and limit["nextAt"]
+    # A cancelled request doesn't count.
+    with engine.begin() as conn:
+        conn.execute(delete(account_requests))
+    req = ask(demo, "username", username="maya.chen").json()
+    assert demo.post(f"/api/account/requests/{req['id']}/cancel").status_code == 204
+    assert demo.post(f"/api/account/requests/{req['id']}/cancel").status_code == 404
+    assert demo.get("/api/account/settings").json()["limits"][1]["used"] == 0
+
+
+def test_the_admin_changes_their_own_at_once(demo: TestClient):
+    sign_in(demo, "admin")
+    assert ask(demo, "password", password="admin-new-password").json()["status"] == "approved"
+    demo.delete("/api/session")
+    sign_in(demo, "admin", "admin-new-password")
+    assert demo.get("/api/account/settings").json()["needsApproval"] is False
 
 
 def test_sessions_end_when_idle_or_old_and_cannot_be_forged():

@@ -47,42 +47,6 @@ export function LoginForm({ onDone }: { onDone: (s: SessionInfo) => void }) {
   );
 }
 
-function ChangePassword() {
-  const [current, setCurrent] = useState('');
-  const [next, setNext] = useState('');
-  const [state, setState] = useState<{ busy?: boolean; error?: string; done?: boolean }>({});
-  function submit(e: FormEvent) {
-    e.preventDefault();
-    setState({ busy: true });
-    server
-      .changePassword(current, next)
-      .then(() => {
-        setState({ done: true });
-        setCurrent('');
-        setNext('');
-      })
-      .catch((err) => setState({ error: err instanceof Error ? err.message : String(err) }));
-  }
-  return (
-    <details className="change-password">
-      <summary>Change password</summary>
-      <form className="login" onSubmit={submit}>
-        <label>
-          Current password
-          <input type="password" autoComplete="current-password" value={current} onChange={(e) => setCurrent(e.target.value)} />
-        </label>
-        <label>
-          New password <span className="muted small">(at least 10 characters)</span>
-          <input type="password" autoComplete="new-password" value={next} onChange={(e) => setNext(e.target.value)} />
-        </label>
-        {state.error && <p className="form-error">{state.error}</p>}
-        {state.done && <p className="ok-note">Password changed.</p>}
-        <button disabled={state.busy || !current || next.length < 10}>Change password</button>
-      </form>
-    </details>
-  );
-}
-
 /** The admin's picker: search and a team filter, a page at a time from the server. */
 function ActAsPicker({ me, onPick }: { me: Person | null; onPick: (p: Person | null) => void }) {
   const [q, setQ] = useState('');
@@ -180,6 +144,7 @@ export function AccountDialog({
   onSignOut,
   onPickOffline,
   onView,
+  onOpenSettings,
   onClose,
 }: {
   view: AccountView;
@@ -191,6 +156,7 @@ export function AccountDialog({
   onSignOut: () => void;
   onPickOffline: (p: Person | null) => void;
   onView: (v: AccountView) => void;
+  onOpenSettings: () => void;
   onClose: () => void;
 }) {
   const title = view === 'act' ? 'Act as someone' : view === 'account' ? 'Your account' : 'Sign in';
@@ -223,11 +189,12 @@ export function AccountDialog({
                   {me ? 'Act as someone else' : 'Act as someone'}
                 </button>
               )}
+              <button onClick={onOpenSettings}>Settings</button>
               <button className="ghost" onClick={onSignOut}>
                 Sign out
               </button>
             </div>
-            <ChangePassword />
+            <p className="fineprint">Change your username, password or the page colours in Settings.</p>
           </>
         )}
       </div>

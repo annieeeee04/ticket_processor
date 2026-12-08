@@ -64,6 +64,36 @@ export interface SessionInfo {
   me?: Person;
 }
 
+/** A request to change a username or password, approved by the admin. */
+export interface AccountRequest {
+  id: number;
+  account: string;
+  kind: 'username' | 'password';
+  newUsername?: string;
+  status: 'pending' | 'approved' | 'rejected' | 'cancelled';
+  createdAt: string;
+  decidedAt?: string;
+  decidedBy?: string;
+  note?: string;
+}
+
+/** How many changes of a kind are left in its window. */
+export interface ChangeLimit {
+  kind: 'username' | 'password';
+  max: number;
+  window: string;
+  used: number;
+  nextAt?: string;
+}
+
+export interface AccountSettings {
+  username: string;
+  limits: ChangeLimit[];
+  requests: AccountRequest[];
+  needsApproval: boolean;
+  pendingForAdmin?: number;
+}
+
 /** A question to a table's owner, or a fix proposed for the owner to approve. */
 export interface AlertRequest {
   id: number;
@@ -236,7 +266,16 @@ export const server = {
   keepalive: () => call<void>('POST', '/api/session/keepalive'),
   signIn: (username: string, password: string) => call<SessionInfo>('POST', '/api/session', { username, password }),
   signOut: () => call<void>('DELETE', '/api/session'),
-  changePassword: (current: string, next: string) => call<void>('POST', '/api/account/password', { current, new: next }),
+  /** Your username, changes left, and your requests (Settings). */
+  accountSettings: () => call<AccountSettings>('GET', '/api/account/settings'),
+  /** Ask to change your username or password; the admin approves it before it applies. */
+  requestChange: (body: { kind: 'username'; current: string; username: string } | { kind: 'password'; current: string; password: string }) =>
+    call<AccountRequest>('POST', '/api/account/requests', body),
+  cancelRequest: (id: number) => call<void>('POST', `/api/account/requests/${id}/cancel`),
+  /** Admin only: username and password changes waiting for a decision. */
+  accountRequests: () => call<AccountRequest[]>('GET', '/api/admin/account-requests'),
+  decideRequest: (id: number, approve: boolean, note?: string) =>
+    call<AccountRequest>('POST', `/api/admin/account-requests/${id}`, { approve, note }),
   /** Admin only: everyone they can act as, searched and filtered on the server. */
   adminPeople: (params: { q?: string; team?: string; limit?: number; offset?: number }) => {
     const qs = new URLSearchParams(Object.entries(params).flatMap(([k, v]) => (v === undefined || v === '' ? [] : [[k, String(v)]]))).toString();

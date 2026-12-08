@@ -148,9 +148,46 @@ class ActAsIn(Out):
     person_id: str | None = None  # None: stop acting as anyone
 
 
-class PasswordIn(Out):
+class AccountRequestIn(Out):
+    """Ask to change your username or password; your current password confirms it's you."""
+
+    kind: Literal["username", "password"]
     current: str = Field(min_length=1, max_length=200)
-    new: str = Field(min_length=1, max_length=200)
+    username: str | None = Field(default=None, max_length=100)
+    password: str | None = Field(default=None, max_length=200)
+
+
+class AccountRequestOut(Out):
+    id: int
+    account: str  # the username when it was asked
+    kind: Literal["username", "password"]
+    new_username: str | None = None
+    status: Literal["pending", "approved", "rejected", "cancelled"]
+    created_at: datetime
+    decided_at: datetime | None = None
+    decided_by: str | None = None
+    note: str | None = None
+
+
+class ChangeLimitOut(Out):
+    kind: Literal["username", "password"]
+    max: int
+    window: str  # "30 minutes"
+    used: int
+    next_at: datetime | None = None  # when one more is allowed, if none are left
+
+
+class AccountSettingsOut(Out):
+    username: str
+    limits: list[ChangeLimitOut]
+    requests: list[AccountRequestOut]
+    needs_approval: bool
+    pending_for_admin: int | None = None
+
+
+class AccountDecisionIn(Out):
+    approve: bool
+    note: str | None = Field(default=None, max_length=300)
 
 
 # ── Milestone 3: ideas, decisions and the activity log ──────────────────────────
